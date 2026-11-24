@@ -1789,6 +1789,9 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   cursor: pointer;
 }
+.artwork-only-view {
+  z-index: 20;
+}
 .main-media-details-image .v-img {
   /* Fallback for engines without container query units; they drop the pair below and collapse the image to 0x0. */
   width: 100%;
