@@ -7,6 +7,7 @@ import type { ConfigEntryUI } from "@/helpers/config_entry_ui";
 import { sanitizeCode } from "@/helpers/segmented_code";
 import type { ConfigValueType } from "@/plugins/api/interfaces";
 import { computed, ref, useId, watch } from "vue";
+import AdvancedTag from "./AdvancedTag.vue";
 
 const props = defineProps<{
   entry: ConfigEntryUI;
@@ -105,7 +106,14 @@ function normalizeCode(value: unknown): string {
 
 <template>
   <div class="flex w-full flex-col gap-2 py-1">
-    <span :id="labelId" class="text-muted-foreground text-sm">{{ label }}</span>
+    <span
+      v-if="label"
+      :id="labelId"
+      class="text-muted-foreground flex items-center gap-1.5 text-sm"
+    >
+      <span class="min-w-0">{{ label }}</span>
+      <AdvancedTag />
+    </span>
     <SegmentedCodeInput
       v-if="layout"
       ref="codeInput"
@@ -113,8 +121,8 @@ function normalizeCode(value: unknown): string {
       :layout="layout"
       :disabled="disabled"
       otp-autofill
-      :aria-label="label"
-      :aria-labelledby="labelId"
+      :aria-label="label || undefined"
+      :aria-labelledby="label ? labelId : undefined"
       cell-class="pairing-code-input"
       separator-class="pairing-code-separator"
       @update:model-value="onCellsUpdate"
@@ -127,7 +135,7 @@ function normalizeCode(value: unknown): string {
       :model-value="String(entry.value ?? '')"
       :placeholder="entry.default_value?.toString()"
       :disabled="disabled"
-      :aria-labelledby="labelId"
+      :aria-labelledby="label ? labelId : undefined"
       @update:model-value="onFallbackInput"
     />
   </div>

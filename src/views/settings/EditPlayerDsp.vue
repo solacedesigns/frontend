@@ -1,75 +1,117 @@
 <template>
-  <section v-if="dsp">
-    <div class="flex items-center gap-2 border-b px-4 py-2">
-      <Switch v-model="dsp.enabled" />
-      <h2 class="min-w-0 flex-1 truncate text-base font-medium">
-        {{ $t("settings.dsp.configure_on", { name: playerName }) }}
-      </h2>
-      <Badge
-        v-if="selectedPresetLabel"
-        :aria-label="selectedPresetLabel"
-        :title="selectedPresetLabel"
-        data-testid="selected-dsp-preset"
-        class="max-w-24 md:max-w-48"
-        variant="outline"
+  <section class="p-6 max-md:px-3 max-md:py-4">
+    <SettingsHeaderCard
+      :icon="AudioLines"
+      :title="$t('settings.category.dsp')"
+      :description="playerName"
+      :documentation-url="documentationUrl"
+      :reset-disabled="!dsp"
+      @reset-to-defaults="resetToDefaults"
+    />
+
+    <template v-if="dsp">
+      <Card
+        class="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 max-md:mb-4 md:mb-6"
       >
-        <span class="min-w-0 truncate">{{ selectedPresetLabel }}</span>
-      </Badge>
-      <DropdownMenu>
-        <DropdownMenuTrigger as-child>
-          <Button variant="secondary">
-            <Download />
+        <div class="flex min-w-0 flex-1 items-center gap-3">
+          <Switch id="dsp-enabled" v-model="dsp.enabled" />
+          <Label for="dsp-enabled" class="cursor-pointer">
+            {{ $t("settings.dsp.enable") }}
+          </Label>
+        </div>
+        <div class="flex min-w-0 items-center gap-2">
+          <Badge
+            v-if="selectedPresetLabel"
+            :aria-label="selectedPresetLabel"
+            :title="selectedPresetLabel"
+            data-testid="selected-dsp-preset"
+            class="max-w-24 md:max-w-48"
+            variant="outline"
+          >
+            <span class="min-w-0 truncate">{{ selectedPresetLabel }}</span>
+          </Badge>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button
+                variant="secondary"
+                :aria-label="$t('settings.dsp.presets.load')"
+              >
+                <Download />
+                <span class="hidden md:inline">
+                  {{ $t("settings.dsp.presets.load") }}
+                </span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              class="min-w-[max(8rem,var(--reka-dropdown-menu-trigger-width))]"
+            >
+              <DropdownMenuItem v-if="dspPresets.length === 0" disabled>
+                {{ $t("settings.dsp.presets.empty_warning") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                v-for="preset in dspPresets"
+                v-else
+                :key="preset.preset_id ?? undefined"
+                class="justify-between gap-4"
+                @click="loadPreset(preset)"
+              >
+                <span class="min-w-0 truncate">{{ preset.name }}</span>
+                <!-- .stop keeps the click off the item, which would otherwise
+                     select the preset and close the menu. -->
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  :aria-label="`${$t('delete')}: ${preset.name}`"
+                  :title="`${$t('delete')}: ${preset.name}`"
+                  @click.stop="removePreset(preset.preset_id)"
+                >
+                  <Trash2 />
+                </Button>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            variant="secondary"
+            :aria-label="$t('settings.dsp.presets.save')"
+            @click="showSavePresetDialog = true"
+          >
+            <Save />
             <span class="hidden md:inline">
-              {{ $t("settings.dsp.presets.load") }}
+              {{ $t("settings.dsp.presets.save") }}
             </span>
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          class="min-w-[max(8rem,var(--reka-dropdown-menu-trigger-width))]"
-        >
-          <DropdownMenuItem v-if="dspPresets.length === 0" disabled>
-            {{ $t("settings.dsp.presets.empty_warning") }}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            v-for="preset in dspPresets"
-            v-else
-            :key="preset.preset_id ?? undefined"
-            class="justify-between gap-4"
-            @click="loadPreset(preset)"
-          >
-            <span class="min-w-0 truncate">{{ preset.name }}</span>
-            <!-- .stop keeps the click off the item, which would otherwise
-                 select the preset and close the menu. -->
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              :aria-label="$t('delete')"
-              @click.stop="removePreset(preset.preset_id)"
-            >
-              <Trash2 />
-            </Button>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Button variant="secondary" @click="showSavePresetDialog = true">
-        <Save />
-        <span class="hidden md:inline">
-          {{ $t("settings.dsp.presets.save") }}
-        </span>
-      </Button>
-    </div>
+        </div>
+      </Card>
 
-    <div class="p-4">
+      <Alert
+        v-if="!dsp.enabled"
+        variant="warning"
+        class="max-md:mb-4 md:mb-6"
+        data-testid="dsp-disabled-note"
+      >
+        <TriangleAlert />
+        <AlertDescription>
+          {{ $t("settings.dsp.disabled_message") }}
+        </AlertDescription>
+      </Alert>
+
       <div
+        data-testid="dsp-editor"
         class="flex flex-nowrap gap-6"
-        :class="{ 'justify-center': mobileLayout }"
+        :class="{
+          'md:max-xl:flex-col': !mobileLayout,
+          'justify-center': mobileLayout,
+        }"
       >
         <!-- Timeline Column -->
         <div
           v-if="!mobileLayout || selectedStage === null"
           class="shrink-0 grow-0 self-start"
-          :class="{ 'border-r border-border pr-4': !mobileLayout }"
+          :class="{
+            'border-border md:max-xl:self-stretch md:max-xl:border-b md:max-xl:pb-4 xl:border-r xl:pr-4':
+              !mobileLayout,
+          }"
         >
           <DSPPipeline
             :dsp="dsp"
@@ -87,15 +129,6 @@
           <div
             class="flex min-h-12 items-center gap-1 border-b bg-muted px-2 py-1.5"
           >
-            <Button
-              v-if="mobileLayout"
-              variant="ghost"
-              size="icon-sm"
-              :aria-label="$t('back')"
-              @click="selectedStage = null"
-            >
-              <ArrowLeft />
-            </Button>
             <h3 class="min-w-0 flex-1 truncate px-2 font-medium">
               {{ stageTitle(selectedStage) }}
             </h3>
@@ -129,6 +162,8 @@
             <Switch
               v-if="typeof selectedStage === 'number'"
               v-model="dsp.filters[selectedStage].enabled"
+              :aria-label="selectedFilterToggleLabel"
+              :title="selectedFilterToggleLabel"
               class="mx-2"
             />
             <Button
@@ -240,14 +275,7 @@
           </div>
         </div>
       </div>
-
-      <Alert v-if="!dsp.enabled" variant="warning" class="mt-5">
-        <TriangleAlert />
-        <AlertDescription>
-          {{ $t("settings.dsp.disabled_message") }}
-        </AlertDescription>
-      </Alert>
-    </div>
+    </template>
 
     <!-- Save DSP Preset Dialog -->
     <Dialog v-model:open="showSavePresetDialog">
@@ -322,7 +350,9 @@
 <script setup lang="ts">
 import { ref, computed, toRaw, watch, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute, useRouter } from "vue-router";
 import { api } from "@/plugins/api";
+import { eventbus } from "@/plugins/eventbus";
 import { store } from "@/plugins/store";
 import {
   DSPConfig,
@@ -344,7 +374,7 @@ import {
   HighLowPassMode,
   EventType,
 } from "@/plugins/api/interfaces";
-import { getPlayerName } from "@/helpers/utils";
+import { getExternalLinkUrl } from "@/helpers/utils";
 import DSPPipeline from "@/components/dsp/DSPPipeline.vue";
 import DSPSlider from "@/components/dsp/DSPSlider.vue";
 import DSPParametricEQ from "@/components/dsp/DSPParametricEQ.vue";
@@ -361,8 +391,8 @@ import { DEFAULT_HIGH_PASS_FREQUENCY } from "@/components/dsp/highLowPass";
 import DSPHelp from "@/components/dsp/DSPHelp.vue";
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
+  AudioLines,
   Download,
   Save,
   Trash2,
@@ -371,6 +401,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -395,13 +426,23 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { useDSPPresets } from "@/composables/useDSPPresets";
+import { useSettingsPageBack } from "@/composables/useSettingsPageBack";
 import {
   areDSPConfigsEqual,
+  areDSPSettingsEqual,
+  DSP_STAGE_QUERY_KEY,
   dspFilterTypeLabel,
+  type DSPStage,
+  parseDSPStage,
   sanitizeDSPPresetConfig,
 } from "@/helpers/audioProcessing";
+import SettingsHeaderCard from "./SettingsHeaderCard.vue";
+
+const DSP_DOCS_URL = "https://music-assistant.io/dsp/";
 
 const { t } = useI18n();
+const route = useRoute();
+const router = useRouter();
 
 const props = defineProps<{
   playerId?: string;
@@ -409,7 +450,7 @@ const props = defineProps<{
 
 const dsp = ref<DSPConfig>();
 const { getPresetName, presets: dspPresets } = useDSPPresets();
-const selectedStage = ref<number | null | "input" | "output">(null);
+const selectedStage = ref<DSPStage | null>(null);
 const showAddFilterDialog = ref(false);
 const showSavePresetDialog = ref(false);
 const newFilterType = ref(DSPFilterType.PARAMETRIC_EQ);
@@ -417,7 +458,16 @@ const newPresetName = ref("");
 // The app's own definition of a mobile layout, which also covers tablets and
 // the force-mobile setting, rather than Vuetify's width-only breakpoint.
 const mobileLayout = computed(() => store.mobileLayout);
+// on a phone the open stage fills the page, so back returns to the stages first
+useSettingsPageBack(() => {
+  if (!mobileLayout.value || selectedStage.value === null) return false;
+  selectedStage.value = null;
+  return true;
+});
 let updatedFromServer = false;
+// Last config received from the server, used to tell whether a local edit
+// still matches the selected preset.
+let serverDSPConfig: DSPConfig | undefined;
 let localConfigGeneration = 0;
 let applyRequestId = 0;
 let playerLoadRequestId = 0;
@@ -464,11 +514,11 @@ const selectedPresetLabel = computed(() => {
 });
 
 // Methods
-const selectStage = (index: number | "input" | "output") => {
+const selectStage = (index: DSPStage) => {
   selectedStage.value = index;
 };
 
-const stageTitle = (index: number | "input" | "output") => {
+const stageTitle = (index: DSPStage) => {
   if (index === "input") return t("settings.dsp.input");
   if (index === "output") return t("settings.dsp.output");
   const filter = dsp.value?.filters[index];
@@ -672,10 +722,32 @@ const savePreset = async () => {
   }
 };
 
-const removePreset = async (presetId?: string | null) => {
-  if (!presetId || !confirm(t("settings.dsp.presets.remove_confirm"))) return;
+const resetToDefaults = () => {
+  eventbus.emit("deleteConfirmationDialog", {
+    title: t("settings.reset_to_defaults"),
+    message: t("settings.dsp.reset_confirm"),
+    confirmLabel: t("settings.reset_to_defaults"),
+    onConfirm: () => {
+      // the same config the server hands out for a player without DSP settings
+      dsp.value = {
+        enabled: false,
+        filters: [],
+        input_gain: 0,
+        output_gain: 0,
+        preset_id: null,
+      };
+      selectedStage.value = mobileLayout.value ? null : "input";
+    },
+  });
+};
 
-  await api.removeDSPPreset(presetId);
+const removePreset = (presetId?: string | null) => {
+  if (!presetId) return;
+
+  eventbus.emit("deleteConfirmationDialog", {
+    message: t("settings.dsp.presets.remove_confirm"),
+    onConfirm: () => api.removeDSPPreset(presetId),
+  });
 };
 
 // Watchers
@@ -689,9 +761,15 @@ watch(
   },
   { immediate: true },
 );
-const playerName = computed(() =>
-  getPlayerName(api.players[props.playerId!], 27),
-);
+const playerName = computed(() => api.players[props.playerId!]?.name ?? "");
+// the docs of a beta server live on the beta site
+const documentationUrl = computed(() => getExternalLinkUrl(DSP_DOCS_URL));
+const selectedFilterToggleLabel = computed(() => {
+  if (typeof selectedStage.value !== "number") {
+    return t("settings.enable");
+  }
+  return stageTitle(selectedStage.value);
+});
 
 watch(
   () => props.playerId,
@@ -728,9 +806,25 @@ watch(
         return;
       }
       setServerDSPConfig(config, val);
+      selectStageFromQuery();
     }
   },
   { immediate: true },
+);
+
+// a link into an already open page, e.g. from the signal path; a link to
+// another player is handled once that player's config has loaded
+watch(
+  () => route.query[DSP_STAGE_QUERY_KEY],
+  (value) => {
+    if (
+      value !== undefined &&
+      dsp.value &&
+      route.params.playerId === props.playerId
+    ) {
+      selectStageFromQuery();
+    }
+  },
 );
 
 onBeforeUnmount(() => {
@@ -777,7 +871,12 @@ watch(
     if (newVal) {
       localConfigGeneration += 1;
       if (props.playerId) markPlayerOperation(props.playerId);
-      newVal.preset_id = null;
+      if (
+        newVal.preset_id &&
+        (!serverDSPConfig || !areDSPSettingsEqual(newVal, serverDSPConfig))
+      ) {
+        newVal.preset_id = null;
+      }
       debouncedSave(newVal);
     }
   },
@@ -790,11 +889,25 @@ function setServerDSPConfig(
 ): void {
   if (playerId) markPlayerOperation(playerId);
   updatedFromServer = true;
+  serverDSPConfig = structuredClone(config);
   dsp.value = structuredClone(config);
+}
+
+// Opens the stage a link asked for, once, so it never overrides what the user
+// picks afterwards; an unknown stage keeps the default.
+function selectStageFromQuery(): void {
+  const value = route.query[DSP_STAGE_QUERY_KEY];
+  if (value === undefined) return;
+  const stage = parseDSPStage(value, dsp.value?.filters.length ?? 0);
+  if (stage !== undefined) selectStage(stage);
+  const query = { ...route.query };
+  delete query[DSP_STAGE_QUERY_KEY];
+  void router.replace({ query });
 }
 
 function clearServerDSPConfig(): void {
   updatedFromServer = true;
+  serverDSPConfig = undefined;
   dsp.value = undefined;
 }
 

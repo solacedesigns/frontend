@@ -1,15 +1,19 @@
 import {
+  computed,
   effectScope,
   getCurrentScope,
   onScopeDispose,
   ref,
+  shallowReactive,
+  toValue,
   watch,
+  type MaybeRefOrGetter,
   type WatchStopHandle,
 } from "vue";
 import api from "@/plugins/api";
 import { store } from "@/plugins/store";
 import { MediaType } from "@/plugins/api/interfaces";
-import { useUserPreferences } from "@/composables/userPreferences";
+import { expertModeSetting } from "@/helpers/expert_mode";
 
 // Module-level shared state: waveform bins and track duration for the
 // currently playing track. Any component can read this without triggering
@@ -17,8 +21,14 @@ import { useUserPreferences } from "@/composables/userPreferences";
 const waveformBins = ref<number[] | null>(null);
 const trackDurationSecs = ref<number>(0);
 
-const { getPreference } = useUserPreferences();
-const showWaveformPref = getPreference("show_waveform", true);
+const showWaveformPref = computed(() => expertModeSetting("show_waveform"));
+
+// The choices of consumers that decide for themselves instead of following the
+// setting; while one of them wants the waveform the bins are fetched anyway.
+const ownChoices = shallowReactive(new Set<() => boolean>());
+const wanted = computed(
+  () => showWaveformPref.value || [...ownChoices].some((show) => show()),
+);
 
 // Survives a watcher restart so that a consumer remounting on an unchanged
 // track keeps the cached bins instead of refetching them.
@@ -35,15 +45,24 @@ const watcherScope = effectScope(true);
  * Waveform bins and duration of the currently playing track.
  *
  * The data is shared between all callers and fetched once per track. Fetching
- * only runs while at least one caller is alive.
+ * only runs while at least one caller is alive. A caller sees the bins only
+ * while the user's waveform setting is on, unless it passes `show` to decide
+ * for itself; a fetch made for such a caller stays hidden from the ones that
+ * follow the setting.
  */
-export function useActiveTrackWaveform() {
+export function useActiveTrackWaveform(options?: {
+  show?: MaybeRefOrGetter<boolean>;
+}) {
+  const show = options?.show;
+  const ownChoice = show === undefined ? undefined : () => toValue(show);
+  if (ownChoice) ownChoices.add(ownChoice);
   if (++consumerCount === 1) startWatcher();
 
   // A caller outside an effect scope cannot signal teardown, so it keeps the
   // watcher alive for the lifetime of the module.
   if (getCurrentScope()) {
     onScopeDispose(() => {
+      if (ownChoice) ownChoices.delete(ownChoice);
       if (--consumerCount === 0) {
         stopWatcher?.();
         stopWatcher = undefined;
@@ -51,7 +70,15 @@ export function useActiveTrackWaveform() {
     });
   }
 
-  return { waveformBins, trackDurationSecs };
+  // the shared bins, unless this caller's choice or the setting it follows
+  // hides them
+  const visibleBins = computed(() =>
+    (ownChoice ? ownChoice() : showWaveformPref.value)
+      ? waveformBins.value
+      : null,
+  );
+
+  return { waveformBins: visibleBins, trackDurationSecs };
 }
 
 function startWatcher() {
@@ -67,7 +94,7 @@ function startWatcher() {
 function currentFetchKey() {
   const streamDetails = store.curQueueItem?.streamdetails;
   return [
-    showWaveformPref.value,
+    wanted.value,
     store.curQueueItem?.queue_item_id,
     streamDetails?.item_id,
     streamDetails?.provider,
@@ -83,7 +110,7 @@ async function loadWaveform(fetchKey: string) {
 
   const mediaItem = store.curQueueItem?.media_item;
   if (!mediaItem || mediaItem.media_type !== MediaType.TRACK) return;
-  if (!showWaveformPref.value) return;
+  if (!wanted.value) return;
 
   // Without streamdetails there is nothing to analyse yet; this refires once
   // they arrive, because the key covers them.

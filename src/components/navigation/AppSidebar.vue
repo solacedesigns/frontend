@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import NavMain from "@/components/navigation/NavMain.vue";
+import NavProviderPages from "@/components/navigation/NavProviderPages.vue";
 import NavShortcuts from "@/components/navigation/NavShortcuts.vue";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,7 +47,6 @@ const navItems = computed(() =>
       title: t(item.label),
       url: item.path,
       icon: item.icon,
-      disabled: editMode.value ? undefined : item.disabled,
       hidden: item.hidden,
       group: item.group,
       action:
@@ -127,7 +127,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <Sidebar collapsible="icon">
+  <!-- the tour's stop for the menu as a whole -->
+  <Sidebar collapsible="icon" data-tour="menu">
     <SidebarHeader>
       <SidebarMenu>
         <div class="sidebar-header-row">
@@ -184,6 +185,7 @@ onUnmounted(() => {
         section-id="plugins"
         :edit-mode="editMode"
       />
+      <NavProviderPages />
       <NavMain
         :items="systemItems"
         :label="sections.system.label"
@@ -285,21 +287,7 @@ onUnmounted(() => {
 }
 
 :deep([data-sidebar="menu-button"] > svg) {
-  width: 1.6rem !important;
-  height: 1.6rem !important;
   margin-right: 0.5rem !important;
-}
-
-:deep([data-sidebar="menu-button"] > svg.artist-icon) {
-  width: 1.2rem !important;
-  height: 1.2rem !important;
-  margin-right: 0.3rem !important;
-}
-
-:deep([data-sidebar="menu-button"] > svg.genre-icon) {
-  width: auto !important;
-  height: auto !important;
-  margin-right: 0.3rem !important;
 }
 
 @media (min-height: 700px) {
@@ -307,16 +295,6 @@ onUnmounted(() => {
     min-height: 2.25rem !important;
     padding-top: 0.375rem !important;
     padding-bottom: 0.375rem !important;
-  }
-
-  :deep([data-sidebar="menu-button"] > svg) {
-    width: 2rem !important;
-    height: 2rem !important;
-  }
-
-  :deep([data-sidebar="menu-button"] > svg.artist-icon) {
-    width: 1.4rem !important;
-    height: 1.4rem !important;
   }
 }
 </style>

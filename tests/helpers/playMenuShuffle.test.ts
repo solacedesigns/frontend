@@ -12,11 +12,11 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const { mockApi, mockStore, mockEventbusEmit } = vi.hoisted(() => ({
   mockApi: {
-    getCoreConfigValue: vi.fn(),
     playMedia: vi.fn<MusicAssistantApi["playMedia"]>(),
     getLibraryItem: vi.fn(),
+    providerManifests: {},
+    providers: {},
     players: {},
-    supportsPlayMediaShuffle: true,
   },
   mockStore: {
     activePlayer: undefined as Record<string, unknown> | undefined,
@@ -36,6 +36,15 @@ vi.mock("@/plugins/api", () => ({
 vi.mock("@/plugins/store", () => ({
   store: mockStore,
 }));
+
+// signed in as a member
+vi.mock("@/plugins/auth", async () => {
+  const { BUILTIN_ROLE_SCOPES, scopeChecker } =
+    await import("../fixtures/scopes");
+  return {
+    authManager: { hasScope: vi.fn(scopeChecker(BUILTIN_ROLE_SCOPES.user)) },
+  };
+});
 
 vi.mock("@/plugins/eventbus", () => ({
   eventbus: {
@@ -69,6 +78,8 @@ vi.mock("@/helpers/icon", () => ({
 
 vi.mock("@/plugins/api/helpers", () => ({
   isAudioSource: vi.fn(() => false),
+  // what the real helper does, which this module-wide mock would otherwise hide
+  isExternalItem: (item: { provider: string }) => item.provider === "external",
   isItemInLibrary: vi.fn(() => true),
   itemIsAvailable: vi.fn(() => true),
   itemSupportsPlayLog: vi.fn(() => false),
@@ -90,12 +101,9 @@ const shuffleAction = (): ContextMenuItem | undefined =>
   emittedItems().find((x) => x.label === "play_shuffled");
 
 beforeEach(() => {
-  mockApi.getCoreConfigValue.mockReset();
-  mockApi.getCoreConfigValue.mockResolvedValue(QueueOption.PLAY);
   mockApi.playMedia.mockReset();
   mockApi.playMedia.mockResolvedValue(undefined);
   mockApi.getLibraryItem.mockReset();
-  mockApi.supportsPlayMediaShuffle = true;
   mockStore.activePlayer = { available: true, player_id: "test_player" };
   mockStore.activePlayerQueue = playerQueue({ shuffle_enabled: false });
   mockEventbusEmit.mockReset();
@@ -126,12 +134,6 @@ describe("play shuffled action presence", () => {
 
   it("is not offered for spoken-word content, meant to be heard in order", async () => {
     await showPlayMenuForMediaItem(podcast({ item_id: "pc1" }));
-    expect(shuffleAction()).toBeUndefined();
-  });
-
-  it("is not offered when the server does not accept a shuffle request", async () => {
-    mockApi.supportsPlayMediaShuffle = false;
-    await showPlayMenuForMediaItem(album({ item_id: "a1" }));
     expect(shuffleAction()).toBeUndefined();
   });
 
@@ -178,13 +180,10 @@ describe("play shuffled action behaviour", () => {
     const theAlbum = album({ item_id: "a1" });
     await showPlayMenuForMediaItem(theAlbum);
     emittedItems()
-      .find((x) => x.label === `queue_option.${QueueOption.PLAY}`)
+      .find((x) => x.label === "play_now")
       ?.action?.();
 
-    expect(mockApi.playMedia).toHaveBeenCalledWith(
-      [theAlbum.uri],
-      QueueOption.PLAY,
-    );
+    expect(mockApi.playMedia).toHaveBeenCalledWith([theAlbum.uri], undefined);
   });
 
   it("is disabled when there is no active player", async () => {

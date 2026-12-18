@@ -1,12 +1,18 @@
 <template>
   <!-- shuffle button -->
-  <Icon
-    v-bind="{ ...icon, ...$attrs }"
+  <!-- in dynamic mode the disabled button still takes the pointer, so its
+       tooltip can explain why -->
+  <TransportBtn
+    v-bind="$attrs"
+    :icon-size="size"
     :disabled="isDisabled"
-    :color="getValueFromSources(icon?.color, [[shuffleActive, 'primary', '']])"
+    :label="$t('shuffle')"
     :title="shuffleTitle"
-    :data-dynamic="isDynamic || undefined"
-    variant="button"
+    :aria-pressed="shuffleActive ? 'true' : 'false'"
+    :class="{
+      'text-primary': shuffleActive,
+      'disabled:pointer-events-auto': isDynamic,
+    }"
     @click="toggleShuffle"
   >
     <ShuffleIcon
@@ -14,22 +20,21 @@
       :size="size"
       :smart="smartShuffleActive"
     />
-    <IconArrowsRight v-else :size="size" />
-  </Icon>
+    <ShuffleOffIcon v-else :size="size" />
+  </TransportBtn>
 </template>
 
 <script setup lang="ts">
 defineOptions({ inheritAttrs: false });
-import Icon, { IconProps } from "@/components/Icon.vue";
 import ShuffleIcon from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleIcon.vue";
-import { getValueFromSources } from "@/helpers/utils";
+import ShuffleOffIcon from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleOffIcon.vue";
+import TransportBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/TransportBtn.vue";
 import { useExternalSource } from "@/composables/externalSource";
 import { resolveActiveSourceId } from "@/composables/activeSource";
 import api from "@/plugins/api";
 import { isQueueInfiniteStream } from "@/plugins/api/helpers";
 import { Player, PlayerQueue } from "@/plugins/api/interfaces";
 import { $t } from "@/plugins/i18n";
-import { IconArrowsRight } from "@tabler/icons-vue";
 import { computed, toRef } from "vue";
 
 // properties
@@ -39,11 +44,9 @@ export interface Props {
   // state shown and the source the command is aimed at are both derived from
   // this pair
   playerQueue: PlayerQueue | undefined;
-  icon?: IconProps;
   size?: number;
 }
 const compProps = withDefaults(defineProps<Props>(), {
-  icon: undefined,
   size: 20,
 });
 
@@ -123,12 +126,3 @@ function toggleShuffle() {
   );
 }
 </script>
-
-<style scoped>
-/* Disabled icons drop pointer events (so no tooltip), but in dynamic mode we
-   want the title to explain why shuffle is unavailable. Re-enable hover just for
-   that case; the Icon still guards the click itself. */
-.icon-container--disabled[data-dynamic] {
-  pointer-events: auto;
-}
-</style>

@@ -1,75 +1,89 @@
 <template>
-  <div>
-    <div class="tasks-header w-100">
-      <BackgroundTaskFilters @update:search="searchQuery = $event" />
+  <div class="flex flex-col gap-6 p-6 max-md:gap-5 max-md:px-3 max-md:py-4">
+    <SettingsPageHeader page="background_tasks" />
+    <SettingsFoldRows v-if="canEditSettings">
+      <SettingsPageFoldRow
+        page="background_tasks"
+        :label="t('background_tasks.settings.title')"
+        :description="t('background_tasks.settings.description')"
+      />
+    </SettingsFoldRows>
 
-      <Button
-        v-if="isAdmin"
-        class="clear-finished-btn"
-        variant="outline"
-        @click="clearFinishedTasks"
-      >
-        <Trash2 class="size-4" />
-        {{ t("background_tasks.clear_finished") }}
-      </Button>
-    </div>
+    <!-- the filters, the count and the tasks stay together as one block -->
+    <div>
+      <div class="tasks-header w-100">
+        <BackgroundTaskFilters @update:search="searchQuery = $event" />
 
-    <div class="pl-5 font-weight-medium">
-      {{
-        t("background_tasks.total", filteredTasks.length, {
-          named: { count: filteredTasks.length },
-        })
-      }}
-    </div>
-
-    <Container
-      :variant="viewMode === 'list' ? 'default' : 'panel'"
-      class="mt-4 px-5"
-    >
-      <div v-if="showInitialLoading" class="empty-state">
-        <v-progress-circular indeterminate color="primary" size="48" />
+        <div class="flex shrink-0 items-center gap-2">
+          <SettingsViewModeToggle
+            :mode="viewMode"
+            @toggle="tasksViewMode.toggleViewMode()"
+          />
+          <Button
+            v-if="canManageTasks"
+            class="clear-finished-btn"
+            variant="outline"
+            @click="clearFinishedTasks"
+          >
+            <Trash2 class="size-4" />
+            {{ t("background_tasks.clear_finished") }}
+          </Button>
+        </div>
       </div>
 
-      <v-list
-        v-else-if="viewMode === 'list' && filteredTasks.length"
-        class="tasks-list"
-      >
-        <BackgroundTaskItem
-          v-for="task in filteredTasks"
-          :key="task.id"
-          :task="task"
-          variant="list"
-          @click="showTaskDetails"
-          @menu="onMenu"
-        />
-      </v-list>
+      <div class="font-weight-medium">
+        {{
+          t("background_tasks.total", filteredTasks.length, {
+            named: { count: filteredTasks.length },
+          })
+        }}
+      </div>
 
-      <v-row v-else-if="filteredTasks.length">
-        <v-col
-          v-for="task in filteredTasks"
-          :key="task.id"
-          cols="12"
-          md="6"
-          lg="4"
-          class="d-flex"
+      <div
+        class="mt-4 py-2.5"
+        :class="{ 'bg-background dark:bg-transparent': viewMode !== 'list' }"
+      >
+        <div v-if="showInitialLoading" class="flex justify-center py-16">
+          <Spinner class="size-12" />
+        </div>
+
+        <ItemGroup
+          v-else-if="viewMode === 'list' && filteredTasks.length"
+          class="gap-2"
         >
           <BackgroundTaskItem
+            v-for="task in filteredTasks"
+            :key="task.id"
+            :task="task"
+            variant="list"
+            @click="showTaskDetails"
+            @menu="onMenu"
+          />
+        </ItemGroup>
+
+        <div
+          v-else-if="filteredTasks.length"
+          class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"
+        >
+          <BackgroundTaskItem
+            v-for="task in filteredTasks"
+            :key="task.id"
             :task="task"
             variant="card"
             @click="showTaskDetails"
             @menu="onMenu"
           />
-        </v-col>
-      </v-row>
-
-      <div v-else class="empty-state">
-        <v-icon icon="mdi-list-status" size="64" class="empty-icon" />
-        <div class="empty-title">{{ emptyTitle }}</div>
-        <div class="empty-message">
-          {{ emptyDescription }}
         </div>
+
+        <Empty v-else class="border">
+          <EmptyMedia variant="icon">
+            <ListChecks />
+          </EmptyMedia>
+          <EmptyTitle>{{ emptyTitle }}</EmptyTitle>
+          <EmptyDescription>{{ emptyDescription }}</EmptyDescription>
+        </Empty>
       </div>
-    </Container>
+    </div>
 
     <BackgroundTaskDetailsDialog
       v-model:open="detailsDialogOpen"
@@ -91,12 +105,23 @@
 </template>
 
 <script setup lang="ts">
-import Container from "@/components/Container.vue";
 import BackgroundTaskDetailsDialog from "@/components/settings/background-tasks/BackgroundTaskDetailsDialog.vue";
 import BackgroundTaskFilters from "@/components/settings/background-tasks/BackgroundTaskFilters.vue";
 import BackgroundTaskItem from "@/components/settings/background-tasks/BackgroundTaskItem.vue";
 import BackgroundTaskScheduleDialog from "@/components/settings/background-tasks/BackgroundTaskScheduleDialog.vue";
+import SettingsFoldRows from "@/components/settings/SettingsFoldRows.vue";
+import SettingsPageFoldRow from "@/components/settings/SettingsPageFoldRow.vue";
+import SettingsPageHeader from "@/components/settings/SettingsPageHeader.vue";
+import SettingsViewModeToggle from "@/components/settings/SettingsViewModeToggle.vue";
 import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { ItemGroup } from "@/components/ui/item";
+import { Spinner } from "@/components/ui/spinner";
 import {
   canEditTaskSchedule,
   canRemoveTask,
@@ -106,6 +131,7 @@ import {
   isScheduledTask,
 } from "@/composables/background-tasks/useBackgroundTaskDisplay";
 import { useBackgroundTasks } from "@/composables/background-tasks/useBackgroundTasks";
+import { canEditSettingsPage } from "@/helpers/settings_pages";
 import { copyToClipboard } from "@/helpers/utils";
 import type { ContextMenuItem } from "@/helpers/context_menu_item";
 import { api } from "@/plugins/api";
@@ -113,12 +139,22 @@ import {
   type BackgroundTask,
   type TaskSchedule,
   type User,
+  Scope,
   TaskStatus,
-  UserRole,
 } from "@/plugins/api/interfaces";
+import { authManager } from "@/plugins/auth";
 import { eventbus } from "@/plugins/eventbus";
-import { store } from "@/plugins/store";
-import { Trash2 } from "@lucide/vue";
+import {
+  Ban,
+  CalendarCheck,
+  CalendarX,
+  FileText,
+  ListChecks,
+  Play,
+  RefreshCw,
+  Timer,
+  Trash2,
+} from "@lucide/vue";
 import { computed, inject, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
@@ -141,7 +177,12 @@ const usersLoaded = ref(false);
 
 const { t } = useI18n();
 const viewMode = computed(() => tasksViewMode.viewMode.value);
-const isAdmin = computed(() => store.currentUser?.role === UserRole.ADMIN);
+const canManageTasks = computed(() =>
+  authManager.hasScope(Scope.SYSTEM_MANAGE),
+);
+const canEditSettings = canEditSettingsPage("background_tasks", (scope) =>
+  authManager.hasScope(scope),
+);
 const {
   loading,
   refreshTasks: refreshTasksState,
@@ -377,11 +418,7 @@ const removeTask = async (task: BackgroundTask) => {
 };
 
 const ensureUserLabelsLoaded = async () => {
-  if (
-    usersLoaded.value ||
-    !store.currentUser ||
-    store.currentUser.role !== UserRole.ADMIN
-  ) {
+  if (usersLoaded.value || !authManager.hasScope(Scope.USERS_READ)) {
     return;
   }
   try {
@@ -486,23 +523,23 @@ const onMenu = (event: Event, task: BackgroundTask) => {
       action: () => {
         void showTaskDetails(task);
       },
-      icon: "mdi-file-document-outline",
+      icon: FileText,
     },
     {
       label: "background_tasks.edit_schedule",
       action: () => {
         openScheduleDialog(task);
       },
-      icon: "mdi-timer-edit-outline",
-      hide: !isAdmin.value || !canEditTaskSchedule(task),
+      icon: Timer,
+      hide: !canManageTasks.value || !canEditTaskSchedule(task),
     },
     {
       label: "background_tasks.run_now",
       action: () => {
         void runTask(task);
       },
-      icon: "mdi-play",
-      hide: !isAdmin.value || !canRunTaskManually(task),
+      icon: Play,
+      hide: !canManageTasks.value || !canRunTaskManually(task),
     },
     {
       label: task.schedule?.enabled
@@ -511,35 +548,35 @@ const onMenu = (event: Event, task: BackgroundTask) => {
       action: () => {
         void toggleTaskEnabled(task);
       },
-      icon: task.schedule?.enabled
-        ? "mdi-calendar-remove"
-        : "mdi-calendar-check",
-      hide: !isAdmin.value || !isScheduledTask(task),
+      icon: task.schedule?.enabled ? CalendarX : CalendarCheck,
+      hide: !canManageTasks.value || !isScheduledTask(task),
     },
     {
       label: "background_tasks.retry",
       action: () => {
         void retryTask(task);
       },
-      icon: "mdi-refresh",
-      hide: !isAdmin.value || !(task.allow_retry && isRetryableTask(task)),
+      icon: RefreshCw,
+      hide:
+        !canManageTasks.value || !(task.allow_retry && isRetryableTask(task)),
     },
     {
       label: "background_tasks.cancel",
       action: () => {
         void cancelTask(task);
       },
-      icon: "mdi-cancel",
-      hide: !isAdmin.value || !(task.allow_cancel && isCancelableTask(task)),
+      icon: Ban,
+      hide:
+        !canManageTasks.value || !(task.allow_cancel && isCancelableTask(task)),
     },
     {
       label: "background_tasks.remove_history",
       action: () => {
         void removeTask(task);
       },
-      icon: "mdi-delete",
+      icon: Trash2,
       color: "error",
-      hide: !isAdmin.value || !canRemoveTask(task),
+      hide: !canManageTasks.value || !canRemoveTask(task),
     },
   ];
 
@@ -564,59 +601,21 @@ const getPriority = (task: BackgroundTask) => {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding: 20px 20px 6px 20px;
-}
-
-.clear-finished-btn {
-  flex-shrink: 0;
-  align-self: center;
+  padding-bottom: 6px;
 }
 
 .tasks-header :deep(.filters-container) {
   align-items: flex-start;
 }
 
-.tasks-list {
-  background: transparent;
-}
-
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 60px 20px;
-  text-align: center;
-  width: 100%;
-}
-
-.empty-icon {
-  color: rgba(var(--v-theme-on-surface), 0.3);
-  margin-bottom: 16px;
-}
-
-.empty-title {
-  font-size: 18px;
-  font-weight: 500;
-  color: rgba(var(--v-theme-on-surface), 0.7);
-  margin-bottom: 8px;
-}
-
-.empty-message {
-  font-size: 14px;
-  color: rgba(var(--v-theme-on-surface), 0.5);
-  line-height: 1.4;
-}
-
-@media (max-width: 960px) {
+@media (max-width: 768px) {
   .tasks-header {
     flex-direction: column;
     align-items: stretch;
   }
 
   .clear-finished-btn {
-    width: 100%;
-    align-self: stretch;
+    flex: 1;
   }
 }
 </style>

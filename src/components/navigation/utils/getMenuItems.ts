@@ -1,8 +1,13 @@
 import ArtistIcon from "@/components/icons/ArtistIcon.vue";
 import GenreIcon from "@/components/icons/GenreIcon.vue";
 import { setUserPreference } from "@/composables/userPreferences";
+import { liveSourcesAvailable } from "@/helpers/live_sources";
+import { api, type CommandOptions } from "@/plugins/api";
+import { Scope } from "@/plugins/api/interfaces";
+import { authManager } from "@/plugins/auth";
 import { store } from "@/plugins/store";
 import {
+  AudioLines,
   BookAudio,
   Compass,
   Disc3,
@@ -36,7 +41,6 @@ export interface MenuItem {
   group: MenuGroup;
   // User opted out of this item via menu edit mode.
   hidden: boolean;
-  disabled?: boolean;
   action?: MenuItemAction;
 }
 
@@ -76,7 +80,6 @@ interface MenuItemDefinition {
   // Runtime availability (e.g. plugin enabled); unavailable items are never
   // rendered, not even in edit mode.
   available?: () => boolean;
-  disabled?: () => boolean;
 }
 
 // Registry order is the default menu order.
@@ -145,7 +148,6 @@ const MENU_ITEM_REGISTRY: MenuItemDefinition[] = [
     path: "/audiobooks",
     isLibraryNode: true,
     group: "library",
-    disabled: () => store.libraryAudiobooksCount === 0,
   },
   {
     id: "podcasts",
@@ -154,7 +156,6 @@ const MENU_ITEM_REGISTRY: MenuItemDefinition[] = [
     path: "/podcasts",
     isLibraryNode: true,
     group: "library",
-    disabled: () => store.libraryPodcastsCount === 0,
   },
   {
     id: "radios",
@@ -163,6 +164,16 @@ const MENU_ITEM_REGISTRY: MenuItemDefinition[] = [
     path: "/radios",
     isLibraryNode: true,
     group: "library",
+  },
+  {
+    id: "live_sources",
+    label: "live_sources",
+    icon: AudioLines,
+    path: "/live-sources",
+    isLibraryNode: true,
+    group: "library",
+    available: () =>
+      liveSourcesAvailable(store.hasLiveSources, Object.values(api.players)),
   },
   {
     id: "genres",
@@ -188,7 +199,10 @@ const MENU_ITEM_REGISTRY: MenuItemDefinition[] = [
     path: "/music-quiz",
     isLibraryNode: false,
     group: "plugins",
-    available: () => store.enabledPlugins.has("music_quiz"),
+    // the menu opens the host panel, which takes users.invite
+    available: () =>
+      store.enabledPlugins.has("music_quiz") &&
+      authManager.hasScope(Scope.USERS_INVITE),
   },
   {
     id: "ai_radio",
@@ -242,7 +256,6 @@ export const getMenuItems = function (): MenuItem[] {
       isLibraryNode: def.isLibraryNode,
       group: def.group,
       hidden: hidden.has(id),
-      disabled: def.disabled?.() || undefined,
       action: def.action,
     });
   }
@@ -257,8 +270,7 @@ export const getMenuItems = function (): MenuItem[] {
 export function resolveMenuConfig(): ResolvedMenuConfig {
   const knownIds = DEFAULT_MENU_ITEMS;
   const pref = store.currentUser?.preferences?.[MENU_PREFERENCE_KEY] as
-    | MenuConfig
-    | undefined;
+    MenuConfig | undefined;
   if (pref && typeof pref === "object") {
     const known = new Set(knownIds);
     const hidden = new Set(
@@ -284,15 +296,16 @@ export function getMenuSectionConfig(
   return resolveMenuConfig().sections[section] ?? {};
 }
 
-/** Hide or unhide a single menu item. */
+/** Hide or unhide a single menu item. Says whether the server took it. */
 export async function setMenuItemHidden(
   id: string,
   hidden: boolean,
-): Promise<void> {
+  options?: CommandOptions,
+): Promise<boolean> {
   const cfg = resolveMenuConfig();
   if (hidden) cfg.hidden.add(id);
   else cfg.hidden.delete(id);
-  await writeMenuConfig(cfg);
+  return await writeMenuConfig(cfg, options);
 }
 
 /**
@@ -332,13 +345,16 @@ export async function updateMenuSectionConfig(
   await writeMenuConfig(cfg);
 }
 
-async function writeMenuConfig(cfg: ResolvedMenuConfig): Promise<void> {
+async function writeMenuConfig(
+  cfg: ResolvedMenuConfig,
+  options?: CommandOptions,
+): Promise<boolean> {
   const pref: MenuConfig = {
     hidden: [...cfg.hidden],
     order: cfg.order,
     sections: cfg.sections,
   };
-  await setUserPreference(MENU_PREFERENCE_KEY, pref);
+  return await setUserPreference(MENU_PREFERENCE_KEY, pref, options);
 }
 
 /**

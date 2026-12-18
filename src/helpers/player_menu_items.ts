@@ -8,9 +8,19 @@ import {
   PlayerQueue,
   PlayerType,
   RepeatMode,
+  Scope,
   PLAYER_CONTROL_NONE,
 } from "@/plugins/api/interfaces";
-import { isSelectablePlayer } from "@/helpers/players";
+import {
+  getPlayerDisplayName,
+  getPlayerIcon,
+  getPlayerName,
+  getSourceLabel,
+  isBuiltinPlayer,
+  isSpeakerPlayer,
+} from "@/helpers/players";
+import { getSourceOwnerName } from "@/helpers/live_sources";
+import { isQueueTransferTarget, transferQueue } from "@/helpers/queue_transfer";
 import { getSleepTimerMenuItem, sleepTimerActive } from "@/helpers/sleep_timer";
 import { resolveExternalSource } from "@/composables/externalSource";
 import { resolveActiveSourceId } from "@/composables/activeSource";
@@ -19,10 +29,26 @@ import { useAudioOverlay } from "@/composables/useAudioOverlay";
 import { visualizerProviderAvailable } from "@/plugins/visualizer-relay";
 import { visualizerEnabledForPlayer } from "@/composables/visualizer/useVisualizer";
 import VisualizerMenuControl from "@/layouts/default/PlayerOSD/VisualizerMenuControl.vue";
-import { Droplet, Megaphone, Sparkles } from "@lucide/vue";
+import ShuffleOffIcon from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleOffIcon.vue";
+import {
+  ArrowRightFromLine,
+  AudioLines,
+  CircleX,
+  Droplet,
+  Import,
+  ListPlus,
+  Megaphone,
+  Music2,
+  Power,
+  RefreshCw,
+  Repeat,
+  Settings,
+  Shuffle,
+  Sparkles,
+  Square,
+} from "@lucide/vue";
 import { h, markRaw } from "vue";
 import { useHosts } from "@/composables/ai-radio/useHosts";
-import { useShows } from "@/composables/ai-radio/useShows";
 import { authManager } from "@/plugins/auth";
 import router from "@/plugins/router";
 import { eventbus } from "@/plugins/eventbus";
@@ -30,6 +56,7 @@ import { store } from "@/plugins/store";
 import { getPlayerSetupLabel } from "@/helpers/player_config";
 import { togglePlayerPower } from "@/helpers/player_group_playback";
 import { errorMessage } from "@/helpers/ai_radio";
+import { canUseQueueDj } from "@/helpers/ai_radio_access";
 import { toast } from "vue-sonner";
 
 export const getPlayerSetupMenuItem = (
@@ -49,7 +76,7 @@ export const getPlayerSetupMenuItem = (
         playerId: player.player_id,
       });
     },
-    icon: "mdi-cog-refresh-outline",
+    icon: markRaw(RefreshCw),
   };
 };
 
@@ -83,7 +110,7 @@ export const getPlayerMenuItems = (
       action: () => {
         return togglePlayerPower(player);
       },
-      icon: "mdi-power",
+      icon: markRaw(Power),
     });
   }
 
@@ -98,7 +125,7 @@ export const getPlayerMenuItems = (
       action: () => {
         api.playerCommandStop(player.player_id);
       },
-      icon: "mdi-stop",
+      icon: markRaw(Square),
     });
   }
 
@@ -142,7 +169,7 @@ export const getPlayerMenuItems = (
           : orderableQueue!.shuffle_enabled === true;
         api.playerCommandShuffle(player.player_id, !enabled, commandSourceId);
       },
-      icon: shuffleEnabled ? "mdi-shuffle-disabled" : "mdi-shuffle",
+      icon: markRaw(shuffleEnabled ? ShuffleOffIcon : Shuffle),
     });
   }
 
@@ -170,7 +197,7 @@ export const getPlayerMenuItems = (
         },
         selected: repeatMode == mode,
       })),
-      icon: "mdi-repeat",
+      icon: markRaw(Repeat),
     });
   }
 
@@ -185,7 +212,7 @@ export const getPlayerMenuItems = (
       action: () => {
         openOverlayDialog(playerQueue.queue_id);
       },
-      icon: "mdi-waveform",
+      icon: markRaw(AudioLines),
       selected: playerQueue.overlay_enabled,
     });
   }
@@ -208,31 +235,32 @@ export const getPlayerMenuItems = (
 
   // transfer queue (both menus; only when the queue is the active source)
   if (playerQueue?.active && playerQueue.items > 0) {
+    const targets = Object.values(api.players)
+      .filter((p) => isQueueTransferTarget(p, player, playerQueue))
+      .sort(
+        (a, b) =>
+          Number(isBuiltinPlayer(b)) - Number(isBuiltinPlayer(a)) ||
+          getPlayerDisplayName(a).localeCompare(
+            getPlayerDisplayName(b),
+            undefined,
+            { sensitivity: "base" },
+          ),
+      );
     menuItems.push({
       label: "transfer_queue",
-      icon: "mdi-swap-horizontal",
-      subItems: Object.values(api.players)
-        .filter(
-          (p) =>
-            p.player_id != playerQueue!.queue_id &&
-            p.player_id != player.player_id &&
-            isSelectablePlayer(p) &&
-            !p.synced_to &&
-            !p.hide_in_ui,
-        )
-        .map((p) => {
-          return {
-            label: p.name,
-            labelArgs: [],
-            action: () => {
-              api.queueCommandTransfer(playerQueue!.queue_id, p.player_id);
-              store.activePlayerId = p.player_id;
-            },
-          };
-        })
-        .sort((a, b) =>
-          a.label.toUpperCase() > b.label?.toUpperCase() ? 1 : -1,
-        ),
+      icon: markRaw(ArrowRightFromLine),
+      subItems: targets.map((p, index) => {
+        const next = targets[index + 1];
+        return {
+          // "+N" marks a leader whose group plays the queue too
+          label: getPlayerName(p, Infinity),
+          labelArgs: [],
+          icon: getPlayerIcon(p),
+          separatorAfter:
+            isBuiltinPlayer(p) && next !== undefined && !isBuiltinPlayer(next),
+          action: () => transferQueue(playerQueue.queue_id, p),
+        };
+      }),
     });
   }
 
@@ -244,19 +272,27 @@ export const getPlayerMenuItems = (
       action: () => {
         api.queueCommandClear(playerQueue!.queue_id);
       },
-      icon: "mdi-cancel",
+      icon: markRaw(CircleX),
     });
   }
 
-  // save queue as playlist (queue menu only)
-  if (isQueue && playerQueue?.items && playerQueue.items > 0) {
+  // add queue to a new or existing playlist (queue menu only)
+  if (
+    isQueue &&
+    playerQueue?.items &&
+    playerQueue.items > 0 &&
+    authManager.hasScope(Scope.LIBRARY_WRITE)
+  ) {
     menuItems.push({
-      label: "save_queue_as_playlist",
+      label: "add_queue_to_playlist",
       labelArgs: [],
       action: () => {
-        eventbus.emit("createPlaylist", { queueId: playerQueue!.queue_id });
+        eventbus.emit("playlistdialog", {
+          items: [],
+          queueId: playerQueue!.queue_id,
+        });
       },
-      icon: "mdi-playlist-plus",
+      icon: markRaw(ListPlus),
     });
   }
 
@@ -268,12 +304,15 @@ export const getPlayerMenuItems = (
     menuItems.push({
       label: "select_source",
       labelArgs: [],
-      icon: "mdi-import",
+      icon: markRaw(Import),
+      // sources of different players may share a name: the id keeps each entry
+      // unique and the line with the owning player tells them apart
       subItems: selectableSources
         .map((s) => {
           return {
-            label: s.name,
-            labelArgs: [],
+            label: s.id,
+            text: getSourceLabel(player, s),
+            subtitle: getSourceOwnerName(s, api.players),
             disabled: s.id == player.active_source,
             selected: s.id == player.active_source,
             action: () => {
@@ -281,8 +320,10 @@ export const getPlayerMenuItems = (
             },
           };
         })
-        .sort((a, b) =>
-          a.label.toUpperCase() > b.label?.toUpperCase() ? 1 : -1,
+        .sort(
+          (a, b) =>
+            a.text.localeCompare(b.text) ||
+            (a.subtitle ?? "").localeCompare(b.subtitle ?? ""),
         ),
     });
   }
@@ -292,24 +333,12 @@ export const getPlayerMenuItems = (
   // host is that host: render it as a single disabled row rather than the
   // hosts submenu, which would otherwise show the (now irrelevant) sticky
   // queue-DJ assignment.
-  const {
-    hosts,
-    queueDjStatus,
-    aiRadioAvailable,
-    loadHosts,
-    loadQueueDjStatus,
-  } = useHosts();
-  const { sessions, shows, loadStatus } = useShows();
-  if (isQueue && playerQueue && aiRadioAvailable.value) {
+  const { hosts, queueDjStatus, aiRadioAvailable } = useHosts();
+  if (isQueue && playerQueue && aiRadioAvailable.value && canUseQueueDj()) {
     const queueId = playerQueue.queue_id;
-    const runningSession = sessions.value.find(
-      (session) => session.status === "running" && session.queue_id === queueId,
-    );
-    if (runningSession) {
-      const show = shows.value.find((s) => s.id === runningSession.station_id);
-      const host = show
-        ? hosts.value.find((h) => h.id === show.host_id)
-        : undefined;
+    const queueDj = queueDjStatus.value[queueId];
+    if (queueDj?.station_id) {
+      const host = hosts.value.find((h) => h.id === queueDj.host_id);
       menuItems.push({
         label: host ? "ai_dj_show_on_air" : "ai_dj_show_on_air_unknown",
         labelArgs: host ? [host.name] : [],
@@ -317,7 +346,7 @@ export const getPlayerMenuItems = (
         disabled: true,
       });
     } else {
-      const activeHostId = queueDjStatus.value[queueId];
+      const activeHostId = queueDj?.host_id;
       menuItems.push({
         label: "ai_dj",
         labelArgs: [],
@@ -338,11 +367,6 @@ export const getPlayerMenuItems = (
         ],
       });
     }
-    // Best-effort staleness refresh; the menu above is already built from
-    // the prefetched caches, so a failure here has nothing to surface.
-    void loadHosts().catch(() => undefined);
-    void loadQueueDjStatus().catch(() => undefined);
-    void loadStatus().catch(() => undefined);
   }
 
   // select sound mode (player menu only; only when more than one is selectable)
@@ -353,7 +377,7 @@ export const getPlayerMenuItems = (
     menuItems.push({
       label: "select_sound_mode",
       labelArgs: [],
-      icon: "mdi-music-note-eighth",
+      icon: markRaw(Music2),
       subItems: selectableSoundModes
         .map((s) => {
           return {
@@ -390,8 +414,8 @@ export const getPlayerMenuItems = (
     });
   }
 
-  // open the settings (both menus, admin only)
-  if (authManager.isAdmin()) {
+  // open the settings (both menus, for a role that changes player settings)
+  if (authManager.hasScope(Scope.CONFIG_PLAYERS_WRITE)) {
     const openSettings = (path: string) => () => {
       store.showFullscreenPlayer = false;
       store.showPlayersMenu = false;
@@ -403,7 +427,7 @@ export const getPlayerMenuItems = (
         label: "open_settings",
         labelArgs: [],
         action: openSettings(`/settings/editplayer/${player.player_id}`),
-        icon: "mdi-cog-outline",
+        icon: markRaw(Settings),
       });
     } else {
       const subItems: ContextMenuItem[] = [];
@@ -419,7 +443,7 @@ export const getPlayerMenuItems = (
         labelArgs: [],
         action: openSettings(`/settings/editplayer/${player.player_id}`),
       });
-      if (player.type !== PlayerType.GROUP) {
+      if (isSpeakerPlayer(player)) {
         subItems.push({
           label: "settings.category.dsp",
           labelArgs: [],
@@ -429,7 +453,7 @@ export const getPlayerMenuItems = (
       menuItems.push({
         label: "open_settings",
         labelArgs: [],
-        icon: "mdi-cog-outline",
+        icon: markRaw(Settings),
         subItems,
       });
     }

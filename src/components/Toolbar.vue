@@ -1,10 +1,15 @@
 <template>
-  <v-toolbar :color="color" class="header">
-    <template v-if="icon" #prepend>
+  <!-- one inset for every view, lined up with the list rows' artwork and menus -->
+  <v-toolbar :color="color" class="header ps-[5px] pe-[7px]">
+    <template v-if="icon || $slots.prepend" #prepend>
+      <slot name="prepend" />
       <v-btn
+        v-if="icon"
         :icon="typeof icon === 'string' ? icon : undefined"
         size="small"
         :disabled="iconAction == null"
+        :aria-label="toolbarIconLabel"
+        :aria-hidden="toolbarIconLabel ? undefined : true"
         style="opacity: 0.8"
         @click="iconAction?.()"
       >
@@ -22,18 +27,22 @@
             {{ title || (isDiscoverPage ? $t("discover") : "") }}
           </button>
         </slot>
-        <span v-if="subtitle" class="toolbar-subtitle">{{ subtitle }}</span>
+        <span v-if="subtitle" class="toolbar-subtitle max-w-full truncate">{{
+          subtitle
+        }}</span>
       </div>
     </template>
 
     <template v-if="$slots.append || menuItems?.length" #append>
-      <slot name="append"></slot>
+      <slot name="append" />
       <Button
         v-for="menuItem of directItems"
         :key="menuItem.label"
         variant="ghost"
         size="icon-lg"
         :title="menuItemLabel(menuItem)"
+        :aria-label="menuItemLabel(menuItem)"
+        :aria-haspopup="menuItem.subItems?.length ? 'menu' : undefined"
         :disabled="menuItem.disabled == true"
         @click="(e: MouseEvent) => onMenuItemClick(e, menuItem)"
       >
@@ -44,96 +53,40 @@
       </Button>
 
       <!-- overflow menu with (remaining) items if on mobile -->
-      <DropdownMenu v-if="overflowItems.length" v-model:open="overflowMenuOpen">
-        <DropdownMenuTrigger as-child>
-          <Button variant="ghost" size="icon-lg" :title="$t('menu')">
-            <span class="relative inline-flex">
-              <EllipsisVertical class="size-[22px]" />
-              <span v-if="menuActive" :class="ACTIVE_DOT_CLASS"></span>
-            </span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" class="min-w-56">
-          <template v-for="(menuItem, index) in overflowItems" :key="index">
-            <DropdownMenuSub v-if="menuItem.subItems?.length">
-              <DropdownMenuSubTrigger
-                class="gap-3"
-                :disabled="menuItem.disabled == true"
-              >
-                <span class="relative inline-flex">
-                  <MenuItemIcon :icon="menuItem.icon" />
-                  <span v-if="menuItem.active" :class="ACTIVE_DOT_CLASS"></span>
-                </span>
-                <span class="min-w-0 flex-1 truncate">{{
-                  menuItemLabel(menuItem)
-                }}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent
-                align="start"
-                :align-offset="-5"
-                :side-offset="6"
-                class="max-h-[70vh] overflow-y-auto"
-              >
-                <DropdownMenuItem
-                  v-for="subItem of menuItem.subItems.filter((x) => !x.hide)"
-                  :key="subItem.label"
-                  :disabled="subItem.disabled === true"
-                  class="gap-3"
-                  @select="(e: Event) => onSubItemSelect(e, menuItem, subItem)"
-                >
-                  <MenuItemIcon :icon="subItem.icon" />
-                  <span class="min-w-0 flex-1 truncate">{{
-                    menuItemLabel(subItem)
-                  }}</span>
-                  <Check v-if="subItem.selected" class="ml-auto size-4" />
-                </DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuItem
-              v-else
-              :disabled="menuItem.disabled == true"
-              class="gap-3"
-              @select="(e: Event) => e.preventDefault()"
-              @click="(e: MouseEvent) => onMenuItemClick(e, menuItem)"
-            >
-              <span class="relative inline-flex">
-                <MenuItemIcon :icon="menuItem.icon" />
-                <span v-if="menuItem.active" :class="ACTIVE_DOT_CLASS"></span>
-              </span>
-              <span class="min-w-0 flex-1 truncate">{{
-                menuItemLabel(menuItem)
-              }}</span>
-            </DropdownMenuItem>
-          </template>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <OverflowMenu v-if="overflowItems.length" :items="overflowItems">
+        <Button
+          variant="ghost"
+          size="icon-lg"
+          :title="$t('menu')"
+          :aria-label="$t('menu')"
+        >
+          <span class="relative inline-flex">
+            <EllipsisVertical class="size-[22px]" />
+            <span v-if="menuActive" :class="ACTIVE_DOT_CLASS"></span>
+          </span>
+        </Button>
+      </OverflowMenu>
     </template>
   </v-toolbar>
 </template>
 
 <script setup lang="ts">
+import { $t } from "@/plugins/i18n";
+import { ACTIVE_DOT_CLASS } from "@/constants";
 import MenuItemIcon from "@/components/MenuItemIcon.vue";
+import OverflowMenu from "@/components/OverflowMenu.vue";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   menuItemLabel,
   type ContextMenuItem,
 } from "@/helpers/context_menu_item";
 import { eventbus } from "@/plugins/eventbus";
 import { store } from "@/plugins/store";
-import { Check, EllipsisVertical } from "@lucide/vue";
+import { EllipsisVertical } from "@lucide/vue";
 import { getBreakpointValue } from "../plugins/breakpoint";
 
 import type { Component } from "vue";
-import { computed, ref } from "vue";
+import { computed } from "vue";
 
 interface Props {
   color?: string;
@@ -145,6 +98,7 @@ interface Props {
   menuActive?: boolean;
   isDiscoverPage?: boolean;
   iconAction?: () => void;
+  iconLabel?: string;
 }
 const props = withDefaults(defineProps<Props>(), {
   color: "transparent",
@@ -156,12 +110,8 @@ const props = withDefaults(defineProps<Props>(), {
   enforceOverflowMenu: false,
   menuActive: false,
   iconAction: undefined,
+  iconLabel: undefined,
 });
-
-const ACTIVE_DOT_CLASS =
-  "bg-primary absolute -top-0.5 -right-0.5 size-1.5 rounded-full";
-
-const overflowMenuOpen = ref(false);
 
 const directItems = computed(
   () =>
@@ -180,20 +130,6 @@ const overflowItems = computed(() =>
       ) ?? [])
     : [],
 );
-
-const onSubItemSelect = (
-  event: Event,
-  parent: ToolBarMenuItem,
-  subItem: ContextMenuItem,
-) => {
-  if (
-    parent.closeOnContentClick === false ||
-    subItem.close_on_click === false
-  ) {
-    event.preventDefault();
-  }
-  subItem.action?.();
-};
 
 const onMenuItemClick = (
   event: MouseEvent | KeyboardEvent,
@@ -218,12 +154,19 @@ const onMenuItemClick = (
       posY,
     });
   } else if (menuItem.action) {
-    // Close overflow menu before executing action
-    overflowMenuOpen.value = false;
     // Execute direct action
     menuItem.action();
   }
 };
+
+const toolbarIconLabel = computed(() => {
+  if (props.iconAction == null && !props.iconLabel) return undefined;
+  if (props.iconLabel) return props.iconLabel;
+  // an actionable icon is a back button; name it after its action, never
+  // after the page title
+  if (props.iconAction != null) return $t("back");
+  return undefined;
+});
 
 // emitters
 const emit = defineEmits<{

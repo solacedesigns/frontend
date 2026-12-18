@@ -1,5 +1,6 @@
 import ShuffleBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleBtn.vue";
 import ShuffleIcon from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleIcon.vue";
+import ShuffleOffIcon from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleOffIcon.vue";
 import api from "@/plugins/api";
 import {
   MediaType,
@@ -23,13 +24,6 @@ vi.mock("@/plugins/api", () => {
 vi.mock("@/plugins/i18n", () => ({ $t: (key: string) => key }));
 
 const playerCommandShuffle = vi.mocked(api.playerCommandShuffle);
-
-// Vuetify is not installed in the test app, and Icon.vue renders its icon
-// inside a v-badge it never imports itself.
-const stubs = {
-  VIcon: { template: "<i><slot /></i>" },
-  VBadge: { template: "<div><slot /></div>" },
-};
 
 function player(overrides: Partial<Player> = {}): Player {
   return {
@@ -65,15 +59,14 @@ function mountButton(
 ) {
   return mount(ShuffleBtn, {
     props: { player: undefined, playerQueue: undefined, ...props },
-    global: { stubs },
   });
 }
 
 const button = (wrapper: ReturnType<typeof mountButton>) =>
-  wrapper.get(".icon-container");
+  wrapper.get("button");
 
 const isDisabled = (wrapper: ReturnType<typeof mountButton>) =>
-  button(wrapper).classes().includes("icon-container--disabled");
+  button(wrapper).attributes("disabled") !== undefined;
 
 enableAutoUnmount(afterEach);
 
@@ -182,6 +175,7 @@ describe("ShuffleBtn", () => {
       const wrapper = mountButton({ player: live });
 
       expect(wrapper.findComponent(ShuffleIcon).exists()).toBe(false);
+      expect(wrapper.findComponent(ShuffleOffIcon).exists()).toBe(true);
 
       live.source_list = [
         playerSource({

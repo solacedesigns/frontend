@@ -53,9 +53,13 @@
             class="group-popout-row"
           >
             <div class="group-popout-label">
-              {{ truncateString(child.name, 20) }}
+              {{ truncateString(getPlayerDisplayName(child), 20) }}
             </div>
-            <PlayerVolume :player="child" width="100%" />
+            <PlayerVolume
+              :player="child"
+              width="100%"
+              :allow-wheel="allowWheel"
+            />
           </div>
           <!-- Group volume at bottom with divider -->
           <div class="group-popout-divider"></div>
@@ -65,6 +69,7 @@
               :prefer-group-volume="true"
               :enable-popout="false"
               width="100%"
+              :allow-wheel="allowWheel"
             />
           </div>
         </div>
@@ -83,10 +88,13 @@
         expandable: expandOnTouch,
         expanded: showStepButtons,
         'relative-mode': isRelativeMode,
+        'pointer-hover': isPointerHovering,
       }"
       :style="{ width: width }"
       @click="onSliderClick"
       @mousedown="onMouseDown"
+      @pointerenter="onPointerEnter"
+      @pointerleave="onPointerLeave"
       @pointerdown.capture="onPointerDown"
       @pointermove.capture="onPointerMove"
       @pointerup="onPointerUp"
@@ -109,10 +117,12 @@
         @touchcancel.stop
       >
         <button
+          type="button"
           class="volume-icon-btn volume-slot-item"
           :class="{ 'is-hidden': showStepButtons }"
           :inert="showStepButtons"
           :disabled="muteDisabled"
+          :aria-label="isMuted ? $t('tooltip.unmute') : $t('tooltip.mute')"
           @click.stop="onMuteToggle"
         >
           <component :is="volumeIconComponent" :size="iconSize" />
@@ -178,6 +188,7 @@
 import { Slider } from "@/components/ui/slider";
 import { useUserPreferences } from "@/composables/userPreferences";
 import { deviceInset } from "@/helpers/device";
+import { getPlayerDisplayName } from "@/helpers/players";
 import { getVolumeIconComponent, truncateString } from "@/helpers/utils";
 import { cn } from "@/lib/utils";
 import { api } from "@/plugins/api";
@@ -210,7 +221,6 @@ export interface Props {
   width?: string;
   step?: number;
   allowWheel?: boolean;
-  color?: string;
   class?: string;
 }
 
@@ -225,7 +235,6 @@ const props = withDefaults(defineProps<Props>(), {
   width: "100%",
   step: 2,
   allowWheel: false,
-  color: "secondary",
   class: "",
 });
 
@@ -332,7 +341,12 @@ const childPlayers = computed(() => {
       items.push(child);
     }
   }
-  items.sort((a, b) => (a.name.toUpperCase() > b.name.toUpperCase() ? 1 : -1));
+  items.sort((a, b) =>
+    getPlayerDisplayName(a).toUpperCase() >
+    getPlayerDisplayName(b).toUpperCase()
+      ? 1
+      : -1,
+  );
   return items;
 });
 
@@ -504,6 +518,7 @@ const isDrag = ref(false);
 const touchMoveCount = ref(0);
 const maxMovement = ref(0);
 const isTouching = ref(false);
+const isPointerHovering = ref(false);
 
 // Dragging state: blocks server sync only while actively dragging the slider
 const isDragging = ref(false);
@@ -958,6 +973,15 @@ const onPointerDown = (event: PointerEvent) => {
   pointerMoved = false;
 };
 
+// Only a hovering mouse or pen enables the slider; touch stays with the touch handlers
+const onPointerEnter = (event: PointerEvent) => {
+  if (event.pointerType !== "touch") isPointerHovering.value = true;
+};
+
+const onPointerLeave = (event: PointerEvent) => {
+  if (event.pointerType !== "touch") isPointerHovering.value = false;
+};
+
 const onPointerMove = (event: PointerEvent) => {
   if (pointerStartX === null) return;
   if (Math.abs(event.clientX - pointerStartX) > POINTER_DRAG_THRESHOLD) {
@@ -1128,8 +1152,8 @@ const onMouseDown = (event: MouseEvent) => {
 };
 
 const onWheel = (event: WheelEvent) => {
-  // Only claim the wheel when it changes volume, so sliders inside a scrollable
-  // container (the group popout) still scroll it
+  // Only claim the wheel when it changes volume; off the sliders it still
+  // scrolls a scrollable container such as the group popout
   if (!props.allowWheel || isSliderDisabled.value) return;
   event.preventDefault();
 
@@ -1360,24 +1384,24 @@ watch(
 
 /* --- Group volume popout styles are in the unscoped style block below --- */
 
-/* On touch devices the container owns the gesture, so the slider itself must
-   not swallow pointer events. Mouse input still reaches the slider, which in
-   absolute mode keeps click-to-position and keyboard control working. */
-@media (pointer: coarse) {
+/* The container owns touch gestures, so the slider takes pointer events only
+   while a mouse or pen hovers it. */
+.volume-slider,
+.volume-slider :deep(*) {
+  pointer-events: none;
+}
+
+.player-volume-container.pointer-hover:not(.relative-mode, .muted)
   .volume-slider,
-  .volume-slider :deep(*) {
-    pointer-events: none;
-  }
+.player-volume-container.pointer-hover:not(.relative-mode, .muted)
+  .volume-slider
+  :deep(*) {
+  pointer-events: auto;
 }
 
 /* Relative mode: the container owns pointer interaction on every device. */
 .player-volume-container.relative-mode {
   cursor: ew-resize;
-}
-
-.player-volume-container.relative-mode .volume-slider,
-.player-volume-container.relative-mode .volume-slider :deep(*) {
-  pointer-events: none;
 }
 </style>
 

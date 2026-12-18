@@ -3,17 +3,24 @@
 import App from "@/App.vue";
 import {
   EventType,
-  ProviderStatus,
-  ProviderType,
   UserRole,
-  type ProviderConfig,
+  type Role,
+  type User,
 } from "@/plugins/api/interfaces";
+import {
+  leaveFirstRunSetup,
+  useFirstRunSetup,
+} from "@/composables/useFirstRunSetup";
+import { isDark } from "@/composables/useThemePreference";
 import { saveDeviceSetting } from "@/helpers/device_settings";
+import { DASHBOARD_VIEWER_PATH_STORAGE_KEY } from "@/helpers/guest_session";
 import type { MusicAssistantApi } from "@/plugins/api";
 import { flushPromises, shallowMount, type VueWrapper } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, reactive } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { providerConfig } from "./fixtures/providerConfig";
+import { toast } from "vue-sonner";
+import { role } from "./fixtures/role";
+import { BUILTIN_ROLE_SCOPES, scopeChecker } from "./fixtures/scopes";
 import { user } from "./fixtures/user";
 
 const {
@@ -29,8 +36,13 @@ const {
   mockProxyEnsureReady,
   mockProxySetTransport,
   mockPruneStaleProviderFilters,
+  mockRefreshCurrentUser,
   mockRememberCurrentRemoteConnection,
+  mockTrackLiveSources,
+  mockOnboardingOpen,
+  onboardingPaused,
   mockRouterPush,
+  mockRouterReplace,
   mockSetPreference,
   proxyState,
   routeState,
@@ -42,6 +54,8 @@ const {
     authenticateWithToken: vi.fn<MusicAssistantApi["authenticateWithToken"]>(),
     baseUrl: "http://music-assistant.test",
     fetchState: vi.fn<MusicAssistantApi["fetchState"]>(),
+    fetchProviderManifests:
+      vi.fn<MusicAssistantApi["fetchProviderManifests"]>(),
     fetchProviders: vi.fn<MusicAssistantApi["fetchProviders"]>(),
     getCurrentUserInfo: vi.fn<MusicAssistantApi["getCurrentUserInfo"]>(),
     getLibraryAlbumsCount: vi.fn<MusicAssistantApi["getLibraryAlbumsCount"]>(),
@@ -57,9 +71,11 @@ const {
     getLibraryRadiosCount: vi.fn<MusicAssistantApi["getLibraryRadiosCount"]>(),
     getLibraryTracksCount: vi.fn<MusicAssistantApi["getLibraryTracksCount"]>(),
     getProviderConfigs: vi.fn<MusicAssistantApi["getProviderConfigs"]>(),
+    getRoles: vi.fn<MusicAssistantApi["getRoles"]>(),
     initialize: vi.fn<MusicAssistantApi["initialize"]>(),
     isRemoteConnection: { value: false },
     requireAuthentication: vi.fn<MusicAssistantApi["requireAuthentication"]>(),
+    serverOutdated: false,
     serverInfo: {
       value: {
         onboard_done: true,
@@ -70,7 +86,6 @@ const {
     setLocale: vi.fn<MusicAssistantApi["setLocale"]>(),
     state: { value: "authenticated" },
     subscribe: vi.fn(),
-    supportsServerSideTranslations: false,
   };
   const authManagerMock = {
     bindPersistentToken: vi.fn(),
@@ -78,6 +93,7 @@ const {
     endRejectedGuestSession: vi.fn(),
     getToken: vi.fn(),
     guestSessionKind: vi.fn(),
+    hasScope: vi.fn(),
     isDashboardViewer: vi.fn(),
     isGuestAccessSession: vi.fn(),
     isMusicQuizGuest: vi.fn(),
@@ -106,8 +122,14 @@ const {
     mockProxyEnsureReady: vi.fn(),
     mockProxySetTransport: vi.fn(),
     mockPruneStaleProviderFilters: vi.fn(),
+    mockRefreshCurrentUser: vi.fn(),
     mockRememberCurrentRemoteConnection: vi.fn(),
+    mockTrackLiveSources: vi.fn(),
+    mockOnboardingOpen: vi.fn(),
+    // whether the admin paused the setup, which a reconnect leaves paused
+    onboardingPaused: { value: false },
     mockRouterPush: vi.fn(),
+    mockRouterReplace: vi.fn(),
     mockSetPreference: vi.fn(),
     proxyState: { isReady: { value: true } },
     routeState: {
@@ -116,16 +138,19 @@ const {
     storeMock: {
       currentUser: undefined as
         | {
+            created_at?: string;
             preferences?: Record<string, unknown>;
             role: string;
             user_id: string;
             username: string;
           }
         | undefined,
-      enabledPlugins: new Set<string>(),
+      activePlayer: undefined as
+        { current_media?: { title?: string; artist?: string } } | undefined,
       forceMobileLayout: false,
       isIngressSession: false,
-      isOnboarding: false,
+      roles: [] as Role[],
+      roleScopes: {} as Record<string, string[]>,
       serverInfo: undefined as unknown,
     },
     webPlayerMock: {
@@ -174,13 +199,25 @@ vi.mock("@/helpers/connection_identity", () => ({
 
 vi.mock("@/composables/userPreferences", () => ({
   pruneStaleProviderFilters: mockPruneStaleProviderFilters,
+  refreshCurrentUser: mockRefreshCurrentUser,
   useUserPreferences: () => ({
     setPreference: mockSetPreference,
   }),
 }));
 
+vi.mock("@/composables/useLiveSources", () => ({
+  trackLiveSources: mockTrackLiveSources,
+}));
+
 vi.mock("@/composables/useShortcuts", () => ({
   initGlobalShortcutsSync: vi.fn(),
+}));
+
+vi.mock("@/composables/useOnboarding", () => ({
+  useOnboarding: () => ({
+    open: mockOnboardingOpen,
+    paused: onboardingPaused,
+  }),
 }));
 
 vi.mock("@/plugins/web_player", () => ({
@@ -233,7 +270,10 @@ vi.mock("@/plugins/i18n", async () => {
   // carry a real ref: assignments to a plain { value } never reach the watcher.
   const { ref } = await vi.importActual<typeof import("vue")>("vue");
   i18nMock.global.locale = ref(i18nMock.global.locale.value);
-  return { i18n: i18nMock };
+  return {
+    i18n: i18nMock,
+    canonicalizeLocale: (locale: string) => locale.replaceAll("_", "-"),
+  };
 });
 
 vi.mock("@vueuse/core", () => ({
@@ -260,6 +300,7 @@ vi.mock("vue-router", async () => {
     useRoute: () => routeState.current,
     useRouter: () => ({
       push: mockRouterPush,
+      replace: mockRouterReplace,
     }),
   };
 });
@@ -268,6 +309,7 @@ vi.mock("vue-sonner", () => ({
   toast: {
     dismiss: vi.fn(),
     info: vi.fn(),
+    loading: vi.fn(() => 1),
     warning: vi.fn(),
   },
 }));
@@ -302,10 +344,11 @@ describe("App initialization", () => {
     vi.resetAllMocks();
     vi.resetModules();
     guestType.value = null;
+    onboardingPaused.value = false;
     i18nMock.global.locale.value = "en";
     apiMock.state.value = "authenticated";
     apiMock.isRemoteConnection.value = false;
-    apiMock.supportsServerSideTranslations = false;
+    apiMock.serverOutdated = false;
     proxyState.isReady.value = true;
     apiMock.serverInfo.value = {
       onboard_done: true,
@@ -323,10 +366,10 @@ describe("App initialization", () => {
       }),
     );
     apiMock.fetchState.mockResolvedValue(undefined);
+    apiMock.fetchProviderManifests.mockResolvedValue(undefined);
     apiMock.fetchProviders.mockResolvedValue(undefined);
     apiMock.initialize.mockResolvedValue(undefined);
     apiMock.setLocale.mockResolvedValue(undefined);
-    apiMock.getProviderConfigs.mockResolvedValue([partyPluginConfig()]);
     for (const method of [
       apiMock.getLibraryAlbumsCount,
       apiMock.getLibraryArtistsCount,
@@ -343,13 +386,14 @@ describe("App initialization", () => {
     mockProxyEnsureReady.mockResolvedValue(undefined);
     mockProxySetTransport.mockResolvedValue(undefined);
     mockPruneStaleProviderFilters.mockResolvedValue(undefined);
+    mockRefreshCurrentUser.mockResolvedValue(true);
+    apiMock.getRoles.mockResolvedValue([]);
     haStateMock.isSubscribed = false;
     haStateMock.kioskModeEnabled = false;
     mockGetKioskModePreference.mockReturnValue(true);
     storeMock.currentUser = undefined;
-    storeMock.enabledPlugins = new Set<string>();
+    storeMock.activePlayer = undefined;
     storeMock.isIngressSession = false;
-    storeMock.isOnboarding = false;
     webPlayerMock.audioSource = "disabled";
     webPlayerMock.browserControlsMode = "active_player";
     webPlayerMock.interacted = false;
@@ -403,6 +447,7 @@ describe("App initialization", () => {
     wrapper?.unmount();
     wrapper = undefined;
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it.each(["party", "music_quiz"] as const)(
@@ -425,17 +470,32 @@ describe("App initialization", () => {
       expect(mockPruneStaleProviderFilters).not.toHaveBeenCalled();
       expect(mockRememberCurrentRemoteConnection).not.toHaveBeenCalled();
       expect(apiMock.getProviderConfigs).not.toHaveBeenCalled();
+      expect(apiMock.fetchProviderManifests).toHaveBeenCalledOnce();
       expect(apiMock.fetchProviders).toHaveBeenCalledOnce();
       expectLibraryCountsNotCalled();
       expect(webPlayerMock.setBaseUrl).toHaveBeenCalledWith(apiMock.baseUrl);
       expect(mockInitializeWebPlayerModeSync).toHaveBeenCalledOnce();
       expect(mockRouterPush).toHaveBeenCalledWith("/guest");
 
-      await signalProvidersUpdated();
+      await signalEvent(EventType.PROVIDERS_UPDATED);
       expect(apiMock.getProviderConfigs).not.toHaveBeenCalled();
       expect(mockPruneStaleProviderFilters).not.toHaveBeenCalled();
     },
   );
+
+  it("asks to update an outdated server instead of starting the app", async () => {
+    apiMock.serverOutdated = true;
+
+    wrapper = mountAppWithoutSettling();
+    await flushPromises();
+
+    expect(wrapper.findComponent({ name: "ServerOutdated" }).exists()).toBe(
+      true,
+    );
+    expect(wrapper.findComponent({ name: "Login" }).exists()).toBe(false);
+    expect(apiMock.getCurrentUserInfo).not.toHaveBeenCalled();
+    expect(apiMock.state.value).toBe("authenticated");
+  });
 
   it("follows the force mobile layout setting without a reload", async () => {
     wrapper = await mountApp();
@@ -448,78 +508,404 @@ describe("App initialization", () => {
     expect(storeMock.forceMobileLayout).toBe(false);
   });
 
-  it("keeps full initialization and plugin discovery for regular users", async () => {
+  it("tells screen readers the language the interface is in", async () => {
+    wrapper = await mountApp();
+    expect(document.documentElement.lang).toBe("en");
+
+    i18nMock.global.locale.value = "pt_BR";
+    await nextTick();
+
+    expect(document.documentElement.lang).toBe("pt-BR");
+  });
+
+  it("shows a theme picked for the account without a reload", async () => {
+    // the preferences are written through the reactive account, as the store
+    // hands it out
+    const account = reactive(user({ preferences: { theme: "light" } }));
+    storeMock.currentUser = account;
+    wrapper = await mountApp();
+    expect(isDark.value).toBe(false);
+
+    account.preferences = { theme: "dark" };
+    await nextTick();
+
+    expect(isDark.value).toBe(true);
+  });
+
+  describe("onboarding", () => {
+    let originalUrl: string;
+
+    beforeEach(() => {
+      originalUrl = window.location.href;
+    });
+
+    // the trigger rewrites the address bar, so hand it back as it was found
+    afterEach(() => {
+      window.history.replaceState({}, "", originalUrl);
+      sessionStorage.removeItem(DASHBOARD_VIEWER_PATH_STORAGE_KEY);
+    });
+
+    const asAdmin = () => {
+      apiMock.getCurrentUserInfo.mockResolvedValue(
+        user({
+          role: UserRole.ADMIN,
+          user_id: "admin-id",
+          username: "admin",
+        }),
+      );
+      authManagerMock.hasScope.mockImplementation(
+        scopeChecker(BUILTIN_ROLE_SCOPES.admin),
+      );
+    };
+
+    it("opens the wizard for an admin on a server that has not been set up", async () => {
+      asAdmin();
+      apiMock.serverInfo.value.onboard_done = false;
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a member", BUILTIN_ROLE_SCOPES.user],
+      ["a guest", BUILTIN_ROLE_SCOPES.guest],
+    ])(
+      "leaves %s alone on a server that has not been set up",
+      async (_role, scopes) => {
+        authManagerMock.hasScope.mockImplementation(scopeChecker(scopes));
+        apiMock.serverInfo.value.onboard_done = false;
+
+        wrapper = await mountApp();
+
+        expect(mockOnboardingOpen).not.toHaveBeenCalled();
+      },
+    );
+
+    it("leaves a setup the admin paused alone when it runs again", async () => {
+      asAdmin();
+      apiMock.serverInfo.value.onboard_done = false;
+      onboardingPaused.value = true;
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).not.toHaveBeenCalled();
+    });
+
+    it("stays out of the way once the server is set up", async () => {
+      asAdmin();
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).not.toHaveBeenCalled();
+    });
+
+    it("opens the wizard when the server's setup flow asks for it, and drops the parameter", async () => {
+      asAdmin();
+      window.history.replaceState({}, "", "/?onboard=true");
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).toHaveBeenCalled();
+      expect(window.location.search).not.toContain("onboard");
+    });
+
+    /** Someone who has just been given an account of their own. */
+    const asNewMember = (overrides: Partial<User> = {}) => {
+      apiMock.getCurrentUserInfo.mockResolvedValue(
+        user({
+          role: UserRole.USER,
+          user_id: "sam-id",
+          username: "sam",
+          created_at: new Date().toISOString(),
+          ...overrides,
+        }),
+      );
+      authManagerMock.hasScope.mockImplementation(
+        scopeChecker(BUILTIN_ROLE_SCOPES.user),
+      );
+    };
+
+    it("welcomes a member who has just been given an account", async () => {
+      asNewMember();
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).toHaveBeenCalled();
+    });
+
+    it("welcomes a member once, and never again", async () => {
+      asNewMember({
+        preferences: { "onboarding.welcome": "2026-01-02T03:04:05Z" },
+      });
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).not.toHaveBeenCalled();
+    });
+
+    it("leaves a member who has had the account a while to find it", async () => {
+      // the welcome is an interruption worth making for someone who just
+      // arrived; anyone else has the sidebar and the settings for it
+      asNewMember({ created_at: "2024-01-01T00:00:00Z" });
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).not.toHaveBeenCalled();
+    });
+
+    it("never welcomes a guest, who is only passing through", async () => {
+      asNewMember({ role: UserRole.GUEST });
+      authManagerMock.hasScope.mockImplementation(
+        scopeChecker(BUILTIN_ROLE_SCOPES.guest),
+      );
+
+      wrapper = await mountApp();
+
+      expect(mockOnboardingOpen).not.toHaveBeenCalled();
+    });
+
+    it("leaves a guest session on its own screen", async () => {
+      // the account behind a party session would be welcomed on a session of
+      // its own; a guest session is not that session
+      asNewMember();
+      guestType.value = "party";
+
+      wrapper = await mountApp();
+
+      expect(mockRouterPush).toHaveBeenCalledWith("/guest");
+      expect(mockOnboardingOpen).not.toHaveBeenCalled();
+    });
+
+    it("leaves a dashboard viewer pinned to its own screen", async () => {
+      asNewMember();
+      authManagerMock.isDashboardViewer.mockReturnValue(true);
+      sessionStorage.setItem(DASHBOARD_VIEWER_PATH_STORAGE_KEY, "/now-playing");
+
+      wrapper = await mountApp();
+
+      // a wall-mounted tablet has nobody in front of it to welcome
+      expect(mockRouterReplace).toHaveBeenCalledWith("/now-playing");
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    });
+
+    it("re-pins a recast dashboard viewer to the url it was launched with", async () => {
+      // a recast to a still authenticated session skips the login flow, and
+      // the viewer key rotates with every cast
+      const launched = "/now-playing?dashboard_id=d1&viewer_key=new";
+      asNewMember();
+      authManagerMock.isDashboardViewer.mockReturnValue(true);
+      sessionStorage.setItem(
+        DASHBOARD_VIEWER_PATH_STORAGE_KEY,
+        "/now-playing?dashboard_id=d1&viewer_key=old",
+      );
+      window.history.replaceState(
+        {},
+        "",
+        `/?path=${encodeURIComponent(launched)}`,
+      );
+
+      wrapper = await mountApp();
+
+      expect(mockRouterReplace).toHaveBeenCalledWith(launched);
+      expect(sessionStorage.getItem(DASHBOARD_VIEWER_PATH_STORAGE_KEY)).toBe(
+        launched,
+      );
+    });
+
+    describe("on a fresh server's first run", () => {
+      // the first run is a page load's; hand the next test a plain one
+      afterEach(() => leaveFirstRunSetup());
+
+      /** The app as the server's setup page loads it, nothing connected. */
+      function mountFirstRun(search = "") {
+        window.history.replaceState({}, "", `/setup${search}`);
+        apiMock.state.value = "disconnected";
+        return mountAppWithoutSettling();
+      }
+
+      it("opens the setup wizard before anything can sign in", async () => {
+        wrapper = mountFirstRun("?return_url=musicassistant%3A%2F%2Fauth");
+        await flushPromises();
+
+        expect(mockOnboardingOpen).toHaveBeenCalled();
+        expect(
+          wrapper.findComponent({ name: "OnboardingDialog" }).exists(),
+        ).toBe(true);
+        // the sign-in waits for the account the wizard makes
+        expect(wrapper.findComponent({ name: "Login" }).exists()).toBe(false);
+        expect(apiMock.initialize).not.toHaveBeenCalled();
+        // the app runs from the server's own path from here on, the client's
+        // hand-back still in the query for a reload to find
+        expect(window.location.pathname).toBe("/");
+        expect(window.location.search).toBe(
+          "?return_url=musicassistant%3A%2F%2Fauth",
+        );
+      });
+
+      it("starts the sign-in once the account is there, out of sight", async () => {
+        wrapper = mountFirstRun();
+        await flushPromises();
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(
+            async () =>
+              new Response(
+                JSON.stringify({ success: true, token: "admin-token" }),
+                { status: 200 },
+              ),
+          ),
+        );
+
+        await useFirstRunSetup().createAccount({
+          username: "admin",
+          password: "correct horse battery",
+          displayName: "",
+        });
+        await flushPromises();
+
+        expect(authManagerMock.setToken).toHaveBeenCalledWith("admin-token");
+        // the sign-in runs behind the wizard, which stays where it is
+        const login = wrapper.findComponent({ name: "Login" });
+        expect(login.exists()).toBe(true);
+        expect((login.element as HTMLElement).style.display).toBe("none");
+        expect(
+          wrapper.findComponent({ name: "OnboardingDialog" }).exists(),
+        ).toBe(true);
+      });
+    });
+  });
+
+  it("keeps full initialization for regular users", async () => {
+    const userRole = role({
+      role_id: "user",
+      name: "User",
+      scopes: ["library.read"],
+      builtin: true,
+    });
+    apiMock.getRoles.mockResolvedValue([userRole]);
+
     wrapper = await mountApp();
 
     expect(mockSetPreference).toHaveBeenCalledWith("theme", "dark");
+    expect(storeMock.roles).toEqual([userRole]);
+    expect(storeMock.roleScopes).toEqual({ user: ["library.read"] });
     expect(apiMock.fetchState).toHaveBeenCalledOnce();
+    expect(apiMock.fetchProviderManifests).not.toHaveBeenCalled();
     expect(apiMock.fetchProviders).not.toHaveBeenCalled();
     expect(mockPruneStaleProviderFilters).toHaveBeenCalledOnce();
     expectLibraryCountsCalled();
-    expect(apiMock.getProviderConfigs).toHaveBeenNthCalledWith(
-      1,
-      ProviderType.PLUGIN,
-      "party",
-    );
-    expect(apiMock.getProviderConfigs).toHaveBeenNthCalledWith(
-      2,
-      ProviderType.PLUGIN,
-      "music_quiz",
-    );
-    expect(apiMock.getProviderConfigs).toHaveBeenNthCalledWith(
-      3,
-      ProviderType.PLUGIN,
-      "ai_radio",
-    );
-    expect(apiMock.getProviderConfigs).toHaveBeenNthCalledWith(
-      4,
-      ProviderType.PLUGIN,
-      "milkdrop_visualizer",
-    );
-    expect(storeMock.enabledPlugins).toEqual(
-      new Set<string>([
-        "party",
-        "music_quiz",
-        "ai_radio",
-        "milkdrop_visualizer",
-      ]),
-    );
     expect(mockInitializeWebPlayerModeSync).toHaveBeenCalledOnce();
     expectStartupDataRequestedBeforeReveal();
+  });
 
-    await signalProvidersUpdated();
-    expect(apiMock.getProviderConfigs).toHaveBeenCalledTimes(8);
-    expect(mockPruneStaleProviderFilters).toHaveBeenCalledTimes(2);
+  it("refreshes the user before pruning when the provider set changes", async () => {
+    wrapper = await mountApp();
+    mockPruneStaleProviderFilters.mockClear();
+    const refresh = createDeferred<boolean>();
+    mockRefreshCurrentUser.mockReturnValueOnce(refresh.promise);
+
+    const updated = signalEvent(EventType.PROVIDERS_UPDATED);
+    await flushPromises();
+
+    // the server rewrites the sidebar shortcuts when a provider is removed, so a
+    // prune before the refresh is in would write the old ones back
+    expect(mockRefreshCurrentUser).toHaveBeenCalledOnce();
+    expect(mockPruneStaleProviderFilters).not.toHaveBeenCalled();
+
+    refresh.resolve(true);
+    await updated;
+
+    expect(mockPruneStaleProviderFilters).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the filters alone when the user could not be refreshed", async () => {
+    wrapper = await mountApp();
+    mockPruneStaleProviderFilters.mockClear();
+    mockRefreshCurrentUser.mockResolvedValueOnce(false);
+
+    await signalEvent(EventType.PROVIDERS_UPDATED);
+
+    // pruning saves the whole preference set, so it must not run against the old copy
+    expect(mockPruneStaleProviderFilters).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the user when the server says it changed", async () => {
+    wrapper = await mountApp();
+    mockPruneStaleProviderFilters.mockClear();
+
+    await signalEvent(EventType.USER_UPDATED);
+
+    expect(mockRefreshCurrentUser).toHaveBeenCalledOnce();
+    expect(mockPruneStaleProviderFilters).not.toHaveBeenCalled();
   });
 
   it("waits for the startup data before revealing the main app", async () => {
     const serverState = createDeferred<void>();
-    const pluginConfigs = createDeferred<ProviderConfig[]>();
     apiMock.fetchState.mockReturnValue(serverState.promise);
-    apiMock.getProviderConfigs.mockReturnValue(pluginConfigs.promise);
     wrapper = mountAppWithoutSettling();
 
     await flushPromises();
     expect(apiMock.fetchState).toHaveBeenCalledOnce();
     expectLibraryCountsNotCalled();
-    expect(apiMock.getProviderConfigs).not.toHaveBeenCalled();
-    expect(apiMock.state.value).not.toBe("initialized");
-
-    serverState.resolve();
-    await flushPromises();
-    expectLibraryCountsCalled();
-    expect(apiMock.getProviderConfigs).toHaveBeenCalledTimes(4);
-    // The plugin lookups are still in flight: revealing the app here would
+    // The server state is still in flight: revealing the app here would
     // render it with an unknown set of enabled plugins.
     expect(apiMock.state.value).not.toBe("initialized");
     expect(mockInitializeWebPlayerModeSync).not.toHaveBeenCalled();
     expect(wrapper.find("router-view-stub").exists()).toBe(false);
 
-    pluginConfigs.resolve([partyPluginConfig()]);
+    serverState.resolve();
     await flushPromises();
     expect(apiMock.state.value).toBe("initialized");
     expect(wrapper.find("router-view-stub").exists()).toBe(true);
     expectStartupDataRequestedBeforeReveal();
+  });
+
+  it("sets the browser title from the selected player's current media", async () => {
+    storeMock.activePlayer = {
+      current_media: { title: "Song Title", artist: "Artist Name" },
+    };
+
+    wrapper = await mountApp();
+
+    expect(document.title).toBe("Song Title — Artist Name");
+  });
+
+  it("uses the branded browser title when current media is incomplete", async () => {
+    storeMock.activePlayer = { current_media: { title: "Song Title" } };
+
+    wrapper = await mountApp();
+
+    expect(document.title).toBe("Music Assistant - Your music, Your way");
+  });
+
+  it("uses the branded browser title when browser media controls are disabled", async () => {
+    localStorage.setItem(
+      "frontend.settings.enable_browser_controls",
+      "disabled",
+    );
+    storeMock.activePlayer = {
+      current_media: { title: "Song Title", artist: "Artist Name" },
+    };
+
+    wrapper = await mountApp();
+
+    expect(document.title).toBe("Music Assistant - Your music, Your way");
+  });
+
+  it("updates the browser title when browser media controls are toggled", async () => {
+    storeMock.activePlayer = {
+      current_media: { title: "Song Title", artist: "Artist Name" },
+    };
+
+    wrapper = await mountApp();
+    saveDeviceSetting("enable_browser_controls", "disabled");
+    await nextTick();
+    expect(document.title).toBe("Music Assistant - Your music, Your way");
+
+    saveDeviceSetting("enable_browser_controls", "web_player");
+    await nextTick();
+    expect(document.title).toBe("Song Title — Artist Name");
   });
 
   it.each(["party", "music_quiz"] as const)(
@@ -711,6 +1097,24 @@ describe("App initialization", () => {
     expect(wrapper.find("router-view-stub").exists()).toBe(true);
   });
 
+  it("keeps the app on screen while a reconnect is in progress", async () => {
+    wrapper = await mountApp();
+    vi.useFakeTimers();
+
+    apiMock.state.value = "reconnecting";
+    await nextTick();
+    expect(wrapper.find("router-view-stub").exists()).toBe(true);
+    expect(wrapper.findComponent({ name: "Login" }).exists()).toBe(false);
+    expect(toast.loading).toHaveBeenCalledOnce();
+
+    // A reconnect that takes too long hands over to the login screen after all.
+    vi.advanceTimersByTime(10_000);
+    await nextTick();
+    expect(wrapper.find("router-view-stub").exists()).toBe(false);
+    expect(wrapper.findComponent({ name: "Login" }).exists()).toBe(true);
+    expect(toast.dismiss).toHaveBeenCalled();
+  });
+
   it.each(["party", "music_quiz"] as const)(
     "records an ended %s guest session when reconnecting is rejected",
     async (type) => {
@@ -758,6 +1162,101 @@ describe("App initialization", () => {
     expect(apiMock.requireAuthentication).toHaveBeenCalledOnce();
   });
 
+  describe("reloading for changed permissions", () => {
+    const ROLE_SCOPES = {
+      admin: [...BUILTIN_ROLE_SCOPES.admin],
+      user: [...BUILTIN_ROLE_SCOPES.user],
+    };
+    // the roles as the server lists them, by the scopes each one grants
+    const listedRoles = (roleScopes: Record<string, string[]>) =>
+      Object.entries(roleScopes).map(([role_id, scopes]) =>
+        role({ role_id, scopes }),
+      );
+    let reload: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      reload = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+      apiMock.getRoles.mockResolvedValue(listedRoles(ROLE_SCOPES));
+      // like the real one, which a reconnect calls before initializing again
+      authManagerMock.setCurrentUser.mockImplementation((currentUser) => {
+        storeMock.currentUser = currentUser;
+      });
+    });
+
+    afterEach(() => {
+      reload.mockRestore();
+    });
+
+    it.each([
+      {
+        change: "the user got another role",
+        role: UserRole.ADMIN,
+        roleScopes: ROLE_SCOPES,
+      },
+      {
+        change: "the role lost scopes",
+        role: UserRole.USER,
+        roleScopes: { ...ROLE_SCOPES, user: [...BUILTIN_ROLE_SCOPES.guest] },
+      },
+      {
+        change: "the user got another role with the same scopes",
+        role: "household_member",
+        roleScopes: {
+          ...ROLE_SCOPES,
+          household_member: [...BUILTIN_ROLE_SCOPES.user],
+        },
+      },
+    ])(
+      "reloads the app when a reconnect finds $change",
+      async ({ role, roleScopes }) => {
+        wrapper = await mountApp();
+        apiMock.fetchState.mockClear();
+        const changedUser = user({
+          role,
+          user_id: "user-id",
+          username: "regular-user",
+        });
+        apiMock.authenticateWithToken.mockResolvedValue({ user: changedUser });
+        apiMock.getCurrentUserInfo.mockResolvedValue(changedUser);
+        apiMock.getRoles.mockResolvedValue(listedRoles(roleScopes));
+
+        await reconnectAndInitialize();
+
+        expect(reload).toHaveBeenCalledOnce();
+        // the reloaded app does the rest of the initialization
+        expect(apiMock.fetchState).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps the app running when a reconnect finds the same scopes", async () => {
+      wrapper = await mountApp();
+      apiMock.fetchState.mockClear();
+      // the same scopes, listed in another order
+      apiMock.getRoles.mockResolvedValue(
+        listedRoles({
+          ...ROLE_SCOPES,
+          user: [...BUILTIN_ROLE_SCOPES.user].reverse(),
+        }),
+      );
+
+      await reconnectAndInitialize();
+
+      expect(reload).not.toHaveBeenCalled();
+      expect(apiMock.fetchState).toHaveBeenCalledOnce();
+      expect(apiMock.state.value).toBe("initialized");
+    });
+
+    it("never reloads on the first initialization", async () => {
+      // what the store holds before is no earlier initialization of this app
+      storeMock.currentUser = user({ role: UserRole.ADMIN });
+      storeMock.roleScopes = ROLE_SCOPES;
+
+      wrapper = await mountApp();
+
+      expect(reload).not.toHaveBeenCalled();
+    });
+  });
+
   it("takes the safe area padding over in an ingress session", async () => {
     storeMock.isIngressSession = true;
 
@@ -786,12 +1285,17 @@ describe("App initialization", () => {
     wrapper = await mountApp();
     expect(wrapper.find(".ha-escape-button").exists()).toBe(false);
 
-    // This screen replaces the whole app, sidebar and all, and kiosk mode has
-    // left Home Assistant nothing on screen either: without this the panel is a
-    // spinner with nowhere to go for as long as the server stays away.
+    // The app, sidebar and all, stays up while a reconnect is in progress.
+    vi.useFakeTimers();
     apiMock.state.value = "reconnecting";
     await nextTick();
+    expect(wrapper.find(".ha-escape-button").exists()).toBe(false);
 
+    // The login screen replaces the whole app, sidebar and all, and kiosk mode
+    // has left Home Assistant nothing on screen either: without this the panel
+    // is a spinner with nowhere to go for as long as the server stays away.
+    vi.advanceTimersByTime(10_000);
+    await nextTick();
     expect(wrapper.find(".ha-escape-button").exists()).toBe(true);
   });
 
@@ -865,8 +1369,7 @@ describe("App initialization", () => {
     expect(apiMock.getCurrentUserInfo).toHaveBeenCalledOnce();
   });
 
-  it("pushes a locale change to a server that localizes its own strings", async () => {
-    apiMock.supportsServerSideTranslations = true;
+  it("pushes a locale change to the server", async () => {
     wrapper = await mountAuthenticatedApp();
 
     i18nMock.global.locale.value = "de";
@@ -876,18 +1379,7 @@ describe("App initialization", () => {
     expect(apiMock.fetchState).toHaveBeenCalledOnce();
   });
 
-  it("keeps the locale local on a server without server-side translations", async () => {
-    wrapper = await mountAuthenticatedApp();
-
-    i18nMock.global.locale.value = "de";
-    await flushPromises();
-
-    expect(apiMock.setLocale).not.toHaveBeenCalled();
-    expect(apiMock.fetchState).not.toHaveBeenCalled();
-  });
-
   it("skips the state refresh for a guest after a locale change", async () => {
-    apiMock.supportsServerSideTranslations = true;
     guestType.value = "party";
     wrapper = await mountAuthenticatedApp();
 
@@ -899,7 +1391,6 @@ describe("App initialization", () => {
   });
 
   it("survives a failed locale push", async () => {
-    apiMock.supportsServerSideTranslations = true;
     apiMock.setLocale.mockRejectedValue(new Error("offline"));
     wrapper = await mountAuthenticatedApp();
 
@@ -918,6 +1409,17 @@ async function reconnect() {
   await startReconnect();
   await flushPromises();
   expect(apiMock.authenticateWithToken).toHaveBeenCalled();
+}
+
+/**
+ * Drive the connection through a reconnect that accepts the token, and have the
+ * app initialize again the way the real api lets it once it authenticated.
+ */
+async function reconnectAndInitialize() {
+  authManagerMock.getToken.mockReturnValue("regular-token");
+  await reconnect();
+  apiMock.state.value = "authenticated";
+  await flushPromises();
 }
 
 /**
@@ -977,11 +1479,11 @@ function mountAppWithoutSettling() {
   return wrapper;
 }
 
-async function signalProvidersUpdated() {
+async function signalEvent(eventType: EventType) {
   const callbacks = apiMock.subscribe.mock.calls
-    .filter(([event]) => event === EventType.PROVIDERS_UPDATED)
+    .filter(([event]) => event === eventType)
     .map(([, callback]) => callback as () => void | Promise<void>);
-  expect(callbacks).toHaveLength(2);
+  expect(callbacks).toHaveLength(1);
   await Promise.all(callbacks.map((callback) => callback()));
 }
 
@@ -994,6 +1496,7 @@ function expectLibraryCountsNotCalled() {
   expect(apiMock.getLibraryPodcastsCount).not.toHaveBeenCalled();
   expect(apiMock.getLibraryRadiosCount).not.toHaveBeenCalled();
   expect(apiMock.getLibraryTracksCount).not.toHaveBeenCalled();
+  expect(mockTrackLiveSources).not.toHaveBeenCalled();
 }
 
 function expectLibraryCountsCalled() {
@@ -1005,6 +1508,7 @@ function expectLibraryCountsCalled() {
   expect(apiMock.getLibraryPodcastsCount).toHaveBeenCalledOnce();
   expect(apiMock.getLibraryRadiosCount).toHaveBeenCalledOnce();
   expect(apiMock.getLibraryTracksCount).toHaveBeenCalledOnce();
+  expect(mockTrackLiveSources).toHaveBeenCalledOnce();
 }
 
 /**
@@ -1024,7 +1528,6 @@ function expectStartupDataRequestedBeforeReveal() {
     apiMock.getLibraryPodcastsCount,
     apiMock.getLibraryRadiosCount,
     apiMock.getLibraryTracksCount,
-    apiMock.getProviderConfigs,
   ]) {
     expect(method).toHaveBeenCalled();
     expect(Math.max(...method.mock.invocationCallOrder)).toBeLessThan(revealed);
@@ -1081,16 +1584,4 @@ function createStorage(): Storage {
       values.set(key, value);
     },
   };
-}
-
-/**
- * The party plugin config, as returned for the plugin lookups App runs on init.
- */
-function partyPluginConfig(): ProviderConfig {
-  return providerConfig({
-    type: ProviderType.PLUGIN,
-    domain: "party",
-    name: "Party",
-    status: ProviderStatus.LOADED,
-  });
 }

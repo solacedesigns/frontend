@@ -81,7 +81,6 @@ import { genreContentTypeIcon } from "@/helpers/genre";
 import { toSentenceCase } from "@/helpers/utils";
 import type { Genre } from "@/plugins/api/interfaces";
 import { MediaType } from "@/plugins/api/interfaces";
-import { VIcon } from "vuetify/components";
 import GenreDataTableRowActions from "./GenreDataTableRowActions.vue";
 
 interface FilterOption {
@@ -90,12 +89,7 @@ interface FilterOption {
 }
 
 type CountMediaType =
-  | "track"
-  | "album"
-  | "artist"
-  | "playlist"
-  | "podcast"
-  | "audiobook";
+  "track" | "album" | "artist" | "playlist" | "podcast" | "audiobook";
 type CountKey = `${CountMediaType}Count`;
 
 // count columns relevant to each taxonomy; "all" shows everything.
@@ -227,7 +221,11 @@ const columns: ColumnDef<GenreRow>[] = [
           ),
           h(
             "span",
-            { class: "font-medium group-hover/genre:underline" },
+            {
+              class:
+                "font-medium group-hover/genre:underline md:max-w-80 md:truncate",
+              title: r.displayName,
+            },
             r.displayName,
           ),
         ],
@@ -254,8 +252,7 @@ const columns: ColumnDef<GenreRow>[] = [
           title: genreTaxonomyLabel(row.original.genre),
         },
         [
-          h(VIcon, {
-            icon: genreContentTypeIcon(row.original.genre.content_type),
+          h(genreContentTypeIcon(row.original.genre.content_type), {
             size: 16,
             class: "text-muted-foreground",
             "aria-hidden": "true",
@@ -282,29 +279,27 @@ const columns: ColumnDef<GenreRow>[] = [
         ),
       ]),
   },
-  ...mediaTypeDefs.map(
-    ({ key, countKey, id }): ColumnDef<GenreRow> => ({
-      id,
-      accessorKey: countKey,
-      header: ({ column }) =>
-        h(DataTableColumnHeader, {
-          // h() can't infer the generic prop, so cast to the widened Column type.
-          column: column as Column<unknown, unknown>,
-          title: toSentenceCase(t(`${key}s`)),
-          align: "center",
-        }),
-      cell: ({ row }) =>
-        h(
-          "div",
-          {
-            class:
-              "cursor-pointer text-center tabular-nums text-muted-foreground hover:text-foreground",
-            onClick: () => emit("navigate-library", row.original.genre, key),
-          },
-          formatCount(row.original[countKey]),
-        ),
-    }),
-  ),
+  ...mediaTypeDefs.map(({ key, countKey, id }): ColumnDef<GenreRow> => ({
+    id,
+    accessorKey: countKey,
+    header: ({ column }) =>
+      h(DataTableColumnHeader, {
+        // h() can't infer the generic prop, so cast to the widened Column type.
+        column: column as Column<unknown, unknown>,
+        title: toSentenceCase(t(`${key}s`)),
+        align: "center",
+      }),
+    cell: ({ row }) =>
+      h(
+        "div",
+        {
+          class:
+            "cursor-pointer text-center tabular-nums text-muted-foreground hover:text-foreground",
+          onClick: () => emit("navigate-library", row.original.genre, key),
+        },
+        formatCount(row.original[countKey]),
+      ),
+  })),
   {
     id: "actions",
     cell: ({ row }) =>
@@ -315,6 +310,14 @@ const columns: ColumnDef<GenreRow>[] = [
       }),
   },
 ];
+
+// the table can be wider than its panel, so the row actions stay pinned to the
+// right edge, with a left border showing the counts scroll beneath them
+const STICKY_ACTIONS = "sticky right-0 border-l border-border";
+// opaque so the counts scrolling beneath do not show through; matches the row's
+// translucent hover and its selected background
+const STICKY_ROW_BG =
+  "bg-card transition-colors group-hover/row:bg-[color-mix(in_srgb,var(--color-muted)_50%,var(--color-card))] group-data-[state=selected]/row:bg-muted";
 
 const table = useVueTable({
   get data() {
@@ -401,7 +404,11 @@ const table = useVueTable({
           </SelectContent>
         </Select>
         <Select v-model="filter">
-          <SelectTrigger size="sm" class="w-fit">
+          <SelectTrigger
+            size="sm"
+            class="w-fit"
+            :aria-label="$t('tooltip.filter_genre')"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -436,7 +443,10 @@ const table = useVueTable({
                 v-for="header in headerGroup.headers"
                 :key="header.id"
                 :col-span="header.colSpan"
-                :class="header.id === 'genre' ? 'pl-6' : ''"
+                :class="{
+                  'pl-6': header.id === 'genre',
+                  [`${STICKY_ACTIONS} bg-muted`]: header.id === 'actions',
+                }"
               >
                 <FlexRender
                   v-if="!header.isPlaceholder"
@@ -451,12 +461,17 @@ const table = useVueTable({
               <TableRow
                 v-for="row in table.getRowModel().rows"
                 :key="row.id"
+                class="group/row"
                 :data-state="row.getIsSelected() && 'selected'"
               >
                 <TableCell
                   v-for="cell in row.getVisibleCells()"
                   :key="cell.id"
-                  :class="cell.column.id === 'genre' ? 'pl-4' : ''"
+                  :class="{
+                    'pl-4': cell.column.id === 'genre',
+                    [`${STICKY_ACTIONS} ${STICKY_ROW_BG}`]:
+                      cell.column.id === 'actions',
+                  }"
                 >
                   <FlexRender
                     :render="cell.column.columnDef.cell"
@@ -470,7 +485,7 @@ const table = useVueTable({
               <TableRow
                 v-for="row in excludedData"
                 :key="`excl-${row.id}`"
-                class="opacity-60"
+                class="group/row [&>td:not(:last-child)]:opacity-60"
               >
                 <TableCell />
                 <TableCell>
@@ -486,7 +501,10 @@ const table = useVueTable({
                       />
                       <GenreIcon v-else class="size-4 text-muted-foreground" />
                     </div>
-                    <span class="font-medium line-through">
+                    <span
+                      class="font-medium line-through md:max-w-80 md:truncate"
+                      :title="row.displayName"
+                    >
                       {{ row.displayName }}
                     </span>
                   </div>
@@ -498,7 +516,10 @@ const table = useVueTable({
                 >
                   —
                 </TableCell>
-                <TableCell>
+                <!-- dims its button only, so the pinned cell stays opaque -->
+                <TableCell
+                  :class="`${STICKY_ACTIONS} ${STICKY_ROW_BG} [&>*]:opacity-60`"
+                >
                   <Tooltip>
                     <TooltipTrigger as-child>
                       <Button
@@ -543,8 +564,18 @@ const table = useVueTable({
     <div class="flex items-center justify-between px-4 lg:px-6">
       <div class="text-muted-foreground hidden flex-1 text-sm lg:flex">
         <template v-if="table.getFilteredSelectedRowModel().rows.length > 0">
-          {{ table.getFilteredSelectedRowModel().rows.length }} of
-          {{ table.getFilteredRowModel().rows.length }} row(s) selected.
+          {{
+            $t(
+              "settings.genre_table_rows_selected",
+              table.getFilteredSelectedRowModel().rows.length,
+              {
+                named: {
+                  selected: table.getFilteredSelectedRowModel().rows.length,
+                  total: table.getFilteredRowModel().rows.length,
+                },
+              },
+            )
+          }}
         </template>
       </div>
       <div class="flex w-full items-center gap-8 lg:w-fit">
@@ -556,7 +587,12 @@ const table = useVueTable({
             :model-value="`${table.getState().pagination.pageSize}`"
             @update:model-value="(value) => table.setPageSize(Number(value))"
           >
-            <SelectTrigger id="rows-per-page" size="sm" class="w-20">
+            <SelectTrigger
+              id="rows-per-page"
+              size="sm"
+              class="w-20"
+              :aria-label="$t('settings.genre_table_rows_per_page')"
+            >
               <SelectValue
                 :placeholder="`${table.getState().pagination.pageSize}`"
               />
@@ -573,8 +609,12 @@ const table = useVueTable({
           </Select>
         </div>
         <div class="flex w-fit items-center justify-center text-sm font-medium">
-          Page {{ table.getState().pagination.pageIndex + 1 }} of
-          {{ table.getPageCount() }}
+          {{
+            $t("settings.genre_table_page_of", [
+              table.getState().pagination.pageIndex + 1,
+              table.getPageCount(),
+            ])
+          }}
         </div>
         <div class="ml-auto flex items-center gap-2 lg:ml-0">
           <Button

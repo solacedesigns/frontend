@@ -15,13 +15,13 @@ const NAV_HEIGHT = "111px";
 const GAP = "7px";
 const INSET_X = "9px";
 const TOP_GAP = "33px";
+const INSET_TOP = "55px";
 
-// the equally-!important utilities the sheet and its backdrop carry, with the
-// property each of them sets
+// the equally-!important utilities the sheet carries, with the property each
+// of them sets
 const UTILITIES = [
   [".inset-x-0", "inset-inline"],
   [".bottom-0", "bottom"],
-  [".inset-0", "inset"],
 ];
 
 let appStyles: HTMLStyleElement;
@@ -34,11 +34,11 @@ function extractStyle(source: string) {
   return source.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
 }
 
-// the classes the component hands the sheet and its backdrop, read off the
+// the classes the component gives the sheet and its backdrop, read off the
 // template so the probes cannot drift from what it renders
-function passedClasses(attribute: string) {
-  const tag = sheetSource.match(/<SheetContent[\s\S]*?>/)?.[0] ?? "";
-  return tag.match(new RegExp(`\\s${attribute}="([^"]*)"`))?.[1] ?? "";
+function templateClasses(tagPattern: RegExp) {
+  const tag = sheetSource.match(tagPattern)?.[0] ?? "";
+  return tag.match(/\sclass="([^"]*)"/)?.[1] ?? "";
 }
 
 // happy-dom caches an element's computed style from its first read, so every
@@ -52,13 +52,14 @@ function probe(className: string) {
 
 // SheetContent.vue's own classes for a bottom sheet, plus the ones it is passed
 function sheet() {
-  return probe(`fixed inset-x-0 bottom-0 h-auto ${passedClasses("class")}`);
+  return probe(
+    `fixed inset-x-0 bottom-0 h-auto ${templateClasses(/<SheetContent[\s\S]*?>/)}`,
+  );
 }
 
-// SheetOverlay.vue's backdrop, plus the class it is passed
-function overlay() {
+function backdrop() {
   return probe(
-    `modal-backdrop fixed inset-0 ${passedClasses("overlay-class")}`,
+    templateClasses(/<button[^>]*data-player-volume-backdrop[\s\S]*?>/),
   );
 }
 
@@ -116,6 +117,7 @@ describe("mobile grouped volume sheet", () => {
       ["--player-bar-popout-gap", GAP],
       ["--player-bar-popout-inset-x", INSET_X],
       ["--player-bar-popout-top-gap", TOP_GAP],
+      ["--device-inset-top", INSET_TOP],
     ]) {
       document.documentElement.style.setProperty(token, value);
     }
@@ -145,17 +147,17 @@ describe("mobile grouped volume sheet", () => {
     // a sheet has no popper measuring the free space for it, so its ceiling is
     // composed from the tokens instead
     expect(normalize(getComputedStyle(sheet()).maxHeight)).toBe(
-      `calc(100dvh-${NAV_HEIGHT}-${GAP}-${TOP_GAP})`,
+      `calc(100dvh-${NAV_HEIGHT}-${GAP}-${TOP_GAP}-${INSET_TOP})`,
     );
   });
 
   it("stops the backdrop above the navigation", () => {
     // the navigation stays reachable while the sheet is open, so the backdrop
     // must not cover it
-    expect(getComputedStyle(overlay()).bottom).toBe(NAV_HEIGHT);
+    expect(getComputedStyle(backdrop()).bottom).toBe(NAV_HEIGHT);
   });
 
-  it("places both of them independently of the stylesheet load order", () => {
+  it("places the sheet independently of the stylesheet load order", () => {
     // specificity only settles a tie within one importance level, so the
     // ranking below proves nothing unless both sides are !important
     for (const [utility, property] of UTILITIES) {
@@ -170,9 +172,7 @@ describe("mobile grouped volume sheet", () => {
 
     expect(overridePriority(sheet(), "right"), stillWins).toBe("important");
     expect(overridePriority(sheet(), "left"), stillWins).toBe("important");
-    expect(overridePriority(overlay(), "bottom"), stillWins).toBe("important");
 
     expectOutranks(sheet(), ".inset-x-0", ".bottom-0");
-    expectOutranks(overlay(), ".inset-0");
   });
 });

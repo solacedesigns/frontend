@@ -1,8 +1,10 @@
 <template>
   <div>
     <div class="d-flex align-center ga-3 px-4 pt-4">
-      <div class="dynamic-badge d-flex align-center justify-center rounded-lg">
-        <v-icon icon="mdi-shuffle-variant" size="22" color="primary" />
+      <div
+        class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary"
+      >
+        <Shuffle :size="22" aria-hidden="true" />
       </div>
       <div>
         <div class="text-h6">
@@ -10,11 +12,13 @@
             $t(
               isPlaylist
                 ? "smart_playlist.dynamic_sample_heading"
-                : "dynamic_radio_heading",
+                : isFiniteStation
+                  ? "tracklist_heading"
+                  : "dynamic_radio_heading",
             )
           }}
         </div>
-        <div class="text-body-2 text-medium-emphasis">
+        <div v-if="!isFiniteStation" class="text-body-2 text-medium-emphasis">
           {{ $t("smart_playlist.dynamic_sample_note") }}
         </div>
       </div>
@@ -60,7 +64,7 @@
             }}
           </EmptyDescription>
         </EmptyHeader>
-        <EmptyContent v-if="isPlaylist">
+        <EmptyContent v-if="isPlaylist && canEditRules">
           <Button variant="outline" size="sm" @click="emit('edit-rules')">
             <SlidersHorizontal class="h-3.5 w-3.5 mr-1.5" />
             {{ $t("smart_playlist.edit_rules") }}
@@ -84,11 +88,13 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Separator } from "@/components/ui/separator";
+import { canEditPlaylistContents } from "@/helpers/playlist_access";
 import { api } from "@/plugins/api";
 import { itemIsAvailable } from "@/plugins/api/helpers";
 import {
   MediaType,
   PlaybackState,
+  Scope,
   type Audiobook,
   type MediaItemType,
   type Playlist,
@@ -96,8 +102,9 @@ import {
   type Radio,
   type Track,
 } from "@/plugins/api/interfaces";
+import { authManager } from "@/plugins/auth";
 import { store } from "@/plugins/store";
-import { Music2, SlidersHorizontal } from "@lucide/vue";
+import { Music2, Shuffle, SlidersHorizontal } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 
 export interface Props {
@@ -109,6 +116,25 @@ const emit = defineEmits<{ (e: "edit-rules"): void }>();
 
 const isPlaylist = computed(
   () => props.itemDetails.media_type === MediaType.PLAYLIST,
+);
+// a finite static station (an AI Radio show) lists its whole tracklist; a finite
+// dynamic one still returns a changing batch per fetch, so it stays a sample
+const isFiniteStation = computed(
+  () =>
+    props.itemDetails.media_type === MediaType.RADIO &&
+    !(props.itemDetails as Radio).is_dynamic &&
+    (props.itemDetails as Radio).is_endless === false,
+);
+// editing the rules of a smart playlist changes the library
+const canEditRules = computed(
+  () =>
+    isPlaylist.value &&
+    authManager.hasScope(Scope.LIBRARY_WRITE) &&
+    canEditPlaylistContents(
+      props.itemDetails as Playlist,
+      store.currentUser,
+      authManager.hasScope(Scope.LIBRARY_MANAGE),
+    ),
 );
 
 const loading = ref(true);
@@ -127,7 +153,7 @@ const loadSample = async function () {
         )
       : await api.getRadioTracks(props.itemDetails.item_id, props.provider);
     // the provider returns a bounded sample for dynamic sources; cap defensively
-    tracks.value = result.slice(0, 25);
+    tracks.value = isFiniteStation.value ? result : result.slice(0, 25);
   } catch {
     tracks.value = [];
   } finally {
@@ -153,13 +179,6 @@ watch(
 </script>
 
 <style scoped>
-.dynamic-badge {
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  background: rgba(var(--v-theme-primary), 0.12);
-}
-
 .col-2 {
   width: 50%;
   max-width: 50%;
