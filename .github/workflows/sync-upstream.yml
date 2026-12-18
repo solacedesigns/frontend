@@ -1,4 +1,4 @@
-name: Sync Upstream Dev
+name: Sync Upstream Main
 
 on:
   schedule:
@@ -19,5 +19,5 @@ jobs:
             await github.rest.repos.mergeUpstream({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              branch: 'dev'
+              branch: 'main'
             });
