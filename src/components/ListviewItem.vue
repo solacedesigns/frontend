@@ -223,6 +223,10 @@
         <div v-else-if="item.media_type == MediaType.COLLECTION">
           {{ $t("collection") }}
         </div>
+        <!-- live source: the player it belongs to, or its provider -->
+        <div v-else-if="liveSourceSubtitle" class="ma-line-clamp-1">
+          {{ liveSourceSubtitle }}
+        </div>
         <!-- description -->
         <div
           v-else-if="
@@ -266,7 +270,7 @@
           showDuration &&
           'duration' in item &&
           item.duration &&
-          !$vuetify.display.mobile
+          getBreakpointValue('bp2')
         "
         class="track-duration"
       >
@@ -302,8 +306,7 @@
           canHoldFavorite(item) &&
           showFavorite &&
           canEditLibrary &&
-          item.media_type != MediaType.COLLECTION &&
-          !$vuetify.display.mobile
+          item.media_type != MediaType.COLLECTION
         "
         class="favorite-button-wrapper flex items-center"
       >
@@ -361,6 +364,7 @@ import {
   getEventPosition,
   useHoldToOpenMenu,
 } from "@/composables/useHoldToOpenMenu";
+import { audioSourceSubtitle } from "@/composables/useLiveSources";
 import { useResolvingItems } from "@/composables/useResolvingItems";
 import { isDark } from "@/composables/useThemePreference";
 import { canHoldFavorite } from "@/helpers/favorites";
@@ -378,6 +382,7 @@ import {
 } from "@/helpers/utils";
 import {
   getListItemProviderIconDomain,
+  isAudioSource,
   isExternalItem,
   isUnmatchedExternalItem,
 } from "@/plugins/api/helpers";
@@ -479,6 +484,12 @@ const resolving = computed(() => isResolving(compProps.item.uri));
 const episodeNumber = computed(() =>
   compProps.item.media_type === MediaType.PODCAST_EPISODE
     ? podcastEpisodeNumber(compProps.item as PodcastEpisode)
+    : undefined,
+);
+
+const liveSourceSubtitle = computed(() =>
+  isAudioSource(compProps.item)
+    ? audioSourceSubtitle(compProps.item)
     : undefined,
 );
 
@@ -698,7 +709,7 @@ const onPlayClick = function (evt: PointerEvent) {
   width: 22px;
   height: 22px;
   border-radius: 999px;
-  background: rgb(var(--v-theme-primary));
+  background: var(--primary);
   color: #fff;
 }
 
@@ -711,7 +722,7 @@ const onPlayClick = function (evt: PointerEvent) {
     width: 32px;
     height: 32px;
     border-radius: 999px;
-    background: rgb(var(--v-theme-primary));
+    background: var(--primary);
     color: #fff;
     opacity: 0;
     pointer-events: none;

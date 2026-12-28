@@ -2,22 +2,41 @@ name: Sync Upstream Main
 
 on:
   schedule:
-    - cron: '0 6 * * *' # Runs daily at midnight CST
-  workflow_dispatch:     # Allows manual trigger from the Actions tab
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
 
 jobs:
   sync:
+    if: github.repository == 'solacedesigns/frontend' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Sync dev with upstream
-        uses: actions/github-script@v7
+      - name: Check deploy key configuration
+        env:
+          HAS_DEPLOY_KEY: ${{ secrets.UPSTREAM_SYNC_SSH_KEY != '' }}
+        run: |
+          if [[ "$HAS_DEPLOY_KEY" != "true" ]]; then
+            echo "::error::Set the UPSTREAM_SYNC_SSH_KEY repository secret to the private key for the frontend fork's write-enabled deploy key."
+            exit 1
+          fi
+
+      - name: Check out fork main
+        uses: actions/checkout@v6
         with:
-          script: |
-            await github.rest.repos.mergeUpstream({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              branch: 'main'
-            });
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.UPSTREAM_SYNC_SSH_KEY }}
+
+      - name: Merge upstream main
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/music-assistant/frontend.git refs/heads/main
+          git merge --no-edit FETCH_HEAD
+          git push origin HEAD:refs/heads/main
