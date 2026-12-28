@@ -333,6 +333,7 @@
             class="ed-section"
             :class="{ 'ed-dimmed': editMode && row.hidden }"
             :active="!row.hidden"
+            :pending="initialPlaysCheck && !row.hidden"
           >
             <template #edit-controls>
               <div v-if="editMode" class="ed-edit-controls">
@@ -443,7 +444,11 @@ import PlayerCard from "@/components/PlayerCard.vue";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useListDragReorder } from "@/composables/useListDragReorder";
-import { useOrderedPlayers } from "@/composables/useOrderedPlayers";
+import {
+  useOrderedPlayers,
+  useShowActivePlayersFirst,
+  useShowSelectedPlayerFirst,
+} from "@/composables/useOrderedPlayers";
 import { returnedByHistory } from "@/helpers/navigation";
 import { panelViewItemResponsive } from "@/helpers/utils";
 import api from "@/plugins/api";
@@ -492,6 +497,7 @@ const recentlyPlayed = ref<ItemMapping[]>([]);
 const genres = ref<Genre[]>([]);
 // whether the current user has any play at all; undefined = not known yet
 const hasPlays = ref<boolean>();
+const initialPlaysCheck = ref(true);
 
 const tilesPerView = computed(() => {
   const isPhone = getBreakpointValue({ breakpoint: "bp1", condition: "lt" });
@@ -503,7 +509,11 @@ const skeletonTileCount = computed(() =>
   Math.max(2, Math.ceil(tilesPerView.value)),
 );
 
-const players = useOrderedPlayers();
+const players = useOrderedPlayers({
+  selectedPlayerFirst: useShowSelectedPlayerFirst(),
+  activePlayersFirst: useShowActivePlayersFirst(),
+  includePausedAsActive: true,
+});
 
 const activeCount = computed(
   () =>
@@ -919,17 +929,26 @@ const draggedRow = computed(() =>
 // Fetches the row catalog (every available row; `items` always `[]`) plus the
 // recently-played fallback for the Top Picks hero. Row content itself is
 // fetched separately, per row, into `rowItemsMap`.
-const loadRecommendationRows = async () => {
-  // Preserve the currently shown rows on a (transient) refresh failure instead
-  // of wiping them; log so a recurring failure is visible.
-  const [rows, recent] = await Promise.allSettled([
-    api.getRecommendations(),
-    api.getRecentlyPlayedItems(12),
-  ]);
-  if (rows.status === "fulfilled") recommendations.value = rows.value;
-  else console.error("Failed to load recommendations:", rows.reason);
-  if (recent.status === "fulfilled") recentlyPlayed.value = recent.value;
-  else console.error("Failed to load recently played:", recent.reason);
+const loadRecommendationRows = async (): Promise<void> => {
+  await Promise.all([loadCatalog(), loadRecentlyPlayed()]);
+};
+
+// Preserve the currently shown rows on a (transient) refresh failure instead
+// of wiping them; log so a recurring failure is visible.
+const loadCatalog = async (): Promise<void> => {
+  try {
+    recommendations.value = await api.getRecommendations();
+  } catch (err) {
+    console.error("Failed to load recommendations:", err);
+  }
+};
+
+const loadRecentlyPlayed = async (): Promise<void> => {
+  try {
+    recentlyPlayed.value = await api.getRecentlyPlayedItems(12);
+  } catch (err) {
+    console.error("Failed to load recently played:", err);
+  }
 };
 
 // Guards against a slower, superseded fetch overwriting a newer one for the
@@ -1017,6 +1036,7 @@ const loadHasPlays = async (): Promise<void> => {
     return undefined;
   });
   checkingHasPlays = false;
+  initialPlaysCheck.value = false;
   if (plays !== undefined) hasPlays.value = plays.length > 0;
 };
 watch(statisticsRowShown, () => loadHasPlays());
@@ -1117,6 +1137,7 @@ onMounted(async () => {
     rowItemsMap.value = snapshot.rowItemsMap;
     genres.value = snapshot.genres;
     hasPlays.value = snapshot.hasPlays;
+    initialPlaysCheck.value = false;
     loadHasPlays();
     resolveHeroPicks();
     loading.value = false;
@@ -1136,13 +1157,14 @@ onMounted(async () => {
     return;
   }
 
-  // the plays check gates the page as well, so the statistics row never shows
-  // first and then goes
-  await Promise.all([loadRecommendationRows(), loadHasPlays()]);
+  // Only Top Picks needs the recently played fallback.
+  const recentLoaded = loadRecentlyPlayed();
+  void loadHasPlays();
+  await loadCatalog();
   if (unmounted) return;
   loading.value = false;
 
-  await fetchMissingRowItems();
+  await Promise.all([fetchMissingRowItems(), recentLoaded]);
   if (unmounted) return;
   resolveHeroPicks();
 });
@@ -1225,9 +1247,9 @@ onBeforeUnmount(() => {
   height: 44px;
   padding: 0 14px;
   border-radius: 12px;
-  background: rgb(var(--v-theme-panel));
-  color: rgb(var(--v-theme-on-background));
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
   font-size: 15px;
   font-weight: 600;
@@ -1268,7 +1290,7 @@ onBeforeUnmount(() => {
 }
 .ed-players__count {
   font-size: 12px;
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: color-mix(in srgb, var(--foreground) 45%, transparent);
 }
 .ed-player-slot {
   display: flex;
@@ -1285,10 +1307,6 @@ onBeforeUnmount(() => {
   margin-bottom: 0;
   max-width: 100%;
 }
-.ed-player-slot :deep(.panel-item-details .v-list-item__content) {
-  min-width: 0;
-  overflow: hidden;
-}
 
 .ed-dimmed {
   opacity: 0.4;
@@ -1297,7 +1315,7 @@ onBeforeUnmount(() => {
   min-width: 100%;
   padding: 8px 4px;
   font-size: 0.875rem;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: color-mix(in srgb, var(--foreground) 60%, transparent);
 }
 .ed-hero-row__title-group {
   display: flex;
@@ -1310,7 +1328,7 @@ onBeforeUnmount(() => {
   font-size: 26px;
   font-weight: 700;
   letter-spacing: -0.6px;
-  color: rgb(var(--v-theme-on-background));
+  color: var(--foreground);
 }
 .ed-hero-refresh--spinning {
   animation: ed-hero-refresh-spin 0.8s linear infinite;
@@ -1363,7 +1381,7 @@ onBeforeUnmount(() => {
   font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.4px;
-  color: rgb(var(--v-theme-on-background));
+  color: var(--foreground);
 }
 .ed-genres__grid {
   display: grid;
