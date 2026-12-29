@@ -81,6 +81,7 @@ import {
   AuthExchangeResult,
   AuthorizationChallenge,
   AuthorizationStart,
+  DeviceSignInRequest,
   type AuthPolicy,
   AuthProvider,
   CatalogRecommendation,
@@ -4182,6 +4183,10 @@ export class MusicAssistantApi {
     );
   }
 
+  public getPasskeyAddresses(): Promise<string[]> {
+    return this.accountApi.getPasskeyAddresses();
+  }
+
   public startPasskeySignIn(): Promise<PasskeySignIn> {
     return this.accountApi.startPasskeySignIn();
   }
@@ -4199,6 +4204,18 @@ export class MusicAssistantApi {
 
   public deletePasskey(credentialId: string, userId?: string): Promise<void> {
     return this.accountApi.deletePasskey(credentialId, userId);
+  }
+
+  public getDeviceSignIn(userCode: string): Promise<DeviceSignInRequest> {
+    return this.accountApi.getDeviceSignIn(userCode);
+  }
+
+  public approveDeviceSignIn(userCode: string): Promise<void> {
+    return this.accountApi.approveDeviceSignIn(userCode);
+  }
+
+  public denyDeviceSignIn(userCode: string): Promise<void> {
+    return this.accountApi.denyDeviceSignIn(userCode);
   }
 
   public async getAuthProviders(): Promise<AuthProvider[]> {

@@ -2225,6 +2225,8 @@ export interface ProviderInstance {
   available: boolean;
   is_streaming_provider: boolean | null;
   supported_artist_types: ArtistType[];
+  // user id of the owner of a music source, null without one and for anything else
+  owner: string | null;
 }
 
 export interface DashboardDevice {
@@ -2311,24 +2313,6 @@ export enum MobileDeviceType {
   ALL,
   TABLET,
   PHONE,
-}
-
-export interface IconProps {
-  height?: string;
-  width?: string;
-  size?: number;
-  icon?: string;
-  color?: string;
-}
-
-export interface ButtonProps {
-  height?: string;
-  width?: string;
-  ripple?: boolean;
-  class?: string;
-  size?: number;
-  icon?: string;
-  iconOptions?: IconProps; //Experimental
 }
 
 // Authentication interfaces
@@ -2507,6 +2491,15 @@ export interface PasskeySignInResult {
   access_token?: string;
   error?: string;
   translation_key?: string;
+}
+
+/** The sign-in of a device, such as a TV, that a user is asked to approve. */
+export interface DeviceSignInRequest {
+  user_code: string;
+  // the name the device gave itself
+  device_name: string;
+  // seconds
+  expires_in: number;
 }
 
 export interface AuthProvider {
