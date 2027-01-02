@@ -128,6 +128,8 @@ class FakeSocket {
 
 describe("watchPageVisualizer", () => {
   let frames: PageVisualizerFrame[];
+  // the players the page was told it watches, kept apart from their frames
+  let watched: (string | null)[];
   let transferred: ArrayBuffer[][];
   let stop: () => void;
   let drawing: FrameRequestCallback | undefined;
@@ -136,6 +138,10 @@ describe("watchPageVisualizer", () => {
     stop = watchPageVisualizer(
       { types: ["waveform", "beat", "color"], ...options },
       (frame, buffers) => {
+        if (frame.type === "player") {
+          watched.push(frame.player);
+          return;
+        }
         frames.push(frame);
         transferred.push(buffers);
       },
@@ -182,6 +188,7 @@ describe("watchPageVisualizer", () => {
     FakeSocket.up = true;
     drawing = undefined;
     frames = [];
+    watched = [];
     transferred = [];
     apiMock.isRemoteConnection.value = false;
     apiMock.state = ref("initialized");
@@ -264,6 +271,98 @@ describe("watchPageVisualizer", () => {
     expect(transferred[2][0].byteLength).toBe(256);
   });
 
+  describe("what is known of the track", () => {
+    // for a track that started this many milliseconds ago
+    const track = (startedAgo: number, payload: object = {}) => {
+      const start = (performance.now() + CLOCK_OFFSET - startedAgo) * 1000;
+      socket().receive({
+        type: "track",
+        payload: { start_us: Math.round(start), ...payload },
+      });
+    };
+    const positions = () =>
+      frames.flatMap((frame) =>
+        frame.type === "track" ? [frame.position] : [],
+      );
+
+    it("comes with the position the player is at when the page gets it", () => {
+      watchVisualizer({ types: ["track"] });
+      join();
+      track(5000, {
+        duration: 215.3,
+        bpm: 128,
+        beats_per_bar: 4,
+        key: "F#",
+        mode: "minor",
+        energy: [0, 51, 255],
+        bass: [0, 0, 51],
+        vocals: null,
+      });
+      hide(2000);
+      draw(10);
+
+      expect(frames).toEqual([
+        {
+          type: "track",
+          position: expect.closeTo(7.01, 2),
+          duration: 215.3,
+          bpm: 128,
+          beatsPerBar: 4,
+          key: "F#",
+          mode: "minor",
+          energy: Float32Array.of(0, 0.2, 1),
+          bass: Float32Array.of(0, 0, 0.2),
+          vocals: null,
+        },
+      ]);
+      expect(transferred[0].map((buffer) => buffer.byteLength)).toEqual([
+        12, 12,
+      ]);
+    });
+
+    it("has no position for a live stream", () => {
+      watchVisualizer({ types: ["track"] });
+      join();
+      track(0, { start_us: null });
+      draw(10);
+
+      expect(positions()).toEqual([null]);
+    });
+
+    it("waits for the clock of the server, and then only the latest counts", () => {
+      watchVisualizer({ types: ["track"] });
+      draw(10);
+      socket().play();
+      track(5000);
+      draw(100);
+      track(9000);
+      expect(frames).toEqual([]);
+      draw(200);
+
+      expect(positions()).toEqual([expect.closeTo(9.15, 1)]);
+    });
+
+    it("does not come any more once its timeline ended", () => {
+      watchVisualizer({ types: ["track"] });
+      join();
+      track(5000);
+      socket().receive({ type: "stream/end" });
+      draw(100);
+
+      expect(kinds()).toEqual(["stopped"]);
+    });
+
+    it("does not come from the last player once another is selected", async () => {
+      watchVisualizer({ types: ["track"] });
+      join();
+      track(5000);
+      await select("attic");
+      draw(300);
+
+      expect(kinds()).toEqual(["stopped"]);
+    });
+  });
+
   describe("the player", () => {
     it("is the one selected in the app, also when that changes", async () => {
       watchVisualizer();
@@ -302,9 +401,35 @@ describe("watchPageVisualizer", () => {
       watchVisualizer({ player: "old-attic" });
       await select("attic");
       await select("kitchen");
+      draw(10);
 
       expect(FakeSocket.opened).toHaveLength(1);
       expect(socket().url).toContain("&player=attic");
+      expect(watched).toEqual(["attic"]);
+    });
+
+    it("is told to the page at once, also when another one is selected", async () => {
+      watchVisualizer();
+      draw(10);
+      expect(watched).toEqual(["kitchen"]);
+      await select("attic");
+      draw(10);
+
+      expect(watched).toEqual(["kitchen", "attic"]);
+      expect(frames).toEqual([]);
+    });
+
+    it("is told before anything of it comes", () => {
+      const onFrame = vi.fn();
+      stop = watchPageVisualizer({ types: ["waveform", "color"] }, onFrame);
+      hide(10);
+      socket().receive({ type: "color", payload: { primary: [1, 2, 3] } });
+      draw(10);
+
+      expect(onFrame.mock.calls.map(([frame]) => frame)).toEqual([
+        { type: "player", player: "kitchen" },
+        { type: "color", colors: { primary: [1, 2, 3] } },
+      ]);
     });
 
     it.each([
@@ -316,6 +441,7 @@ describe("watchPageVisualizer", () => {
         watchVisualizer({ player: playerId });
         draw(30);
 
+        expect(watched).toEqual([null]);
         expect(frames).toEqual([{ type: "stopped" }]);
         expect(FakeSocket.opened).toEqual([]);
         expect(drawing).toBeUndefined();
@@ -334,6 +460,7 @@ describe("watchPageVisualizer", () => {
       draw(30);
 
       expect(socket().readyState).toBe(3);
+      expect(watched).toEqual([null, "cellar", null]);
       expect(kinds()).toEqual(["stopped", "stopped"]);
     });
   });

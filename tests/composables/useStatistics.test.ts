@@ -9,6 +9,7 @@ import {
   type StatisticsSection,
   type TopItemsMediaType,
 } from "@/composables/useStatistics";
+import { eventbus } from "@/plugins/eventbus";
 import { ConnectionState } from "@/plugins/api";
 import {
   EventType,
@@ -65,6 +66,7 @@ const ALL_SECTIONS: StatisticsSection[] = [
 ];
 const LISTENING_SECTIONS: StatisticsSection[] = [
   "audiobookPodcastListeningOverTime",
+  "finishedAudiobooks",
   "audiobookListeningTime",
   "podcastListeningTime",
   "authorListeningTime",
@@ -214,7 +216,7 @@ describe("useStatistics", () => {
     },
   );
 
-  it("loads the audiobook, podcast and radio listening time of the period", async () => {
+  it("loads the finished books and the audiobook, podcast and radio listening time of the period", async () => {
     const users = { users: ["alice"] };
     setupStatistics(LISTENING_SECTIONS, true, undefined, users);
     await flushPromises();
@@ -223,6 +225,13 @@ describe("useStatistics", () => {
       "week",
       "day",
       users,
+    );
+    expect(api.getTopItems).toHaveBeenCalledExactlyOnceWith(
+      MediaType.AUDIOBOOK,
+      "week",
+      500,
+      users,
+      true,
     );
     expect(api.getListeningTime.mock.calls).toEqual([
       ["week", "audiobook", 10, users],
@@ -521,6 +530,44 @@ describe("useStatistics", () => {
 
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(api.getPlaysOverTime).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads immediately (no debounce) when a hidden track changes", async () => {
+    vi.useFakeTimers();
+    setupStatistics(["playsOverTime"]);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(1);
+
+    eventbus.emit("statisticsHiddenTracksChanged");
+    // no timer advance needed — the reload fires synchronously via the callback
+    await flushPromises();
+
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels a pending playlog debounce when a hidden track changes", async () => {
+    vi.useFakeTimers();
+    setupStatistics(["playsOverTime"]);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(1);
+
+    // start the debounce timer
+    emitPlaylog("self", true);
+    // hidden tracks event fires before the debounce expires
+    eventbus.emit("statisticsHiddenTracksChanged");
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(2);
+
+    // the cancelled debounce should not trigger an extra reload
+    vi.advanceTimersByTime(PLAYLOG_REFRESH_DEBOUNCE_MS);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(2);
+
+    // progress on an unfinished item schedules a refresh again
+    emitPlaylog("self", false, MediaType.AUDIOBOOK);
+    vi.advanceTimersByTime(PLAYLOG_REFRESH_DEBOUNCE_MS);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(3);
   });
 });
 
