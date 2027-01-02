@@ -381,6 +381,7 @@ import {
 import { genresShareTaxonomy } from "@/helpers/genreTaxonomy";
 import { backFromMediaDetails } from "@/helpers/navigation";
 import { readGenreTagsAsIs } from "@/composables/useGenreTagsAsIs";
+import { useHideFromStatisticsMenuItem } from "@/composables/useHideFromStatisticsMenuItem";
 import { useShareLinkPreviewMenuItem } from "@/composables/useShareLinkPreviewMenuItem";
 import { openExternalItem } from "@/helpers/open_external_item";
 import { playMedia } from "@/helpers/play_media";
@@ -404,6 +405,7 @@ import {
   canReorderPlaylistItems,
   canSharePlaylist,
 } from "@/helpers/playlist_access";
+import { sourcesAllowLibraryRemoval } from "@/helpers/provider_access";
 import { canSavePlaylistMoves } from "@/composables/usePlaylistTrackReorder";
 import { playlistPosition } from "@/helpers/playlist_reorder";
 import {
@@ -575,6 +577,8 @@ export const showPlayMenuForMediaItem = async function (
   tracksSortBy?: string,
   tracksSortField?: SortField,
   tracksSortDirection?: SortDirection,
+  // play exactly the version the item's provider uri names
+  pinSource = false,
 ) {
   // open the play menu by emitting the event
 
@@ -606,6 +610,7 @@ export const showPlayMenuForMediaItem = async function (
         playableItems.length == 1 ? tracksSortBy : undefined,
         playableItems.length == 1 ? tracksSortField : undefined,
         playableItems.length == 1 ? tracksSortDirection : undefined,
+        pinSource,
       ),
     );
   }
@@ -620,7 +625,7 @@ export const showPlayMenuForMediaItem = async function (
         playMedia(
           playableItems.map((x) => x.uri),
           QueueOption.REPLACE,
-          { shuffle: true },
+          { shuffle: true, ...(pinSource && { pin_source: true }) },
         );
       },
       icon: Shuffle,
@@ -644,6 +649,9 @@ export interface ContextMenuOptions {
   // true when the menu is opened from the sidebar shortcuts list,
   // enabling actions that only make sense there (e.g. move up/down).
   shortcutContext?: boolean;
+  // true when the menu is opened from the current user's own statistics view,
+  // enabling the "hide from statistics" action.
+  inOwnStatistics?: boolean;
 }
 
 export const getContextMenuItems = async function (
@@ -704,6 +712,11 @@ export const getContextMenuItems = async function (
   if (items.length === 1) {
     const sharePreviewItem = useShareLinkPreviewMenuItem(firstItem);
     if (sharePreviewItem) contextMenuItems.push(sharePreviewItem);
+    const hideFromStatisticsItem = useHideFromStatisticsMenuItem(
+      firstItem,
+      options?.inOwnStatistics ?? false,
+    );
+    if (hideFromStatisticsItem) contextMenuItems.push(hideFromStatisticsItem);
   }
 
   // creates an AI Radio show from the playlist, which takes config.providers.write
@@ -918,10 +931,20 @@ export const getContextMenuItems = async function (
       !("access" in item) ||
       canManagePlaylist(item, store.currentUser, managesLibrary),
   );
+  const sourcesAllowRemoval = actionTargets.every(
+    (item) =>
+      !("provider_mappings" in item) ||
+      sourcesAllowLibraryRemoval(
+        item.provider_mappings,
+        store.currentUser,
+        api.providers,
+      ),
+  );
   if (
     inLibrary &&
     canEditLibrary &&
     managesSelectedPlaylists &&
+    sourcesAllowRemoval &&
     [
       MediaType.ALBUM,
       MediaType.ARTIST,
@@ -1136,7 +1159,12 @@ export const getContextMenuItems = async function (
         firstItem.media_type === MediaType.RADIO ||
         firstItem.media_type === MediaType.PODCAST_EPISODE ||
         firstItem.media_type === MediaType.AUDIOBOOK) &&
-      canEditPlaylistItems(playlist, store.currentUser, managesLibrary)
+      canEditPlaylistItems(
+        playlist,
+        store.currentUser,
+        managesLibrary,
+        api.providers,
+      )
     ) {
       contextMenuItems.push({
         label: "remove_playlist",
@@ -1177,6 +1205,7 @@ export const getContextMenuItems = async function (
         playlist,
         store.currentUser,
         managesLibrary,
+        api.providers,
         providerSupportsPlaylistMove,
       )
     ) {
@@ -1398,7 +1427,7 @@ export const getContextMenuItems = async function (
     !(items[0] as Playlist).is_dynamic
   ) {
     const playlist = items[0] as Playlist;
-    if (getPlaylistMigrationProviders(playlist).length > 0) {
+    if (getPlaylistMigrationProviders(playlist, store.currentUser).length > 0) {
       contextMenuItems.push({
         label: "migrate_playlist.action",
         labelArgs: [],
@@ -1855,13 +1884,15 @@ const STANDARD_QUEUE_OPTION_LABELS: Partial<Record<QueueOption, string>> = {
  * gets every way; the standard experience gets three: playing now the server's
  * default way, playing next and adding to the queue. On a queue that plays a mix,
  * adding reads as adding to the mix. tracksSortBy orders the tracks of an album or
- * playlist the way its page shows them.
+ * playlist the way its page shows them. pinSource plays exactly the versions the
+ * items' provider uris name.
  */
 const buildEnqueueMenuItems = function (
   items: MediaItemTypeOrItemMapping[],
   tracksSortBy?: string,
   tracksSortField?: SortField,
   tracksSortDirection?: SortDirection,
+  pinSource = false,
 ): ContextMenuItem[] {
   const expert = expertMode();
   // left unset, playing now follows the server's own default
@@ -1892,13 +1923,17 @@ const buildEnqueueMenuItems = function (
       },
       action: () => {
         const uris = items.map((x) => x.uri);
+        const pin = pinSource && { pin_source: true };
         if (tracksSortField) {
           playMedia(uris, option, {
             sort_field: tracksSortField,
             sort_direction: tracksSortDirection,
+            ...pin,
           });
         } else if (tracksSortBy) {
-          playMedia(uris, option, { sort_by: tracksSortBy });
+          playMedia(uris, option, { sort_by: tracksSortBy, ...pin });
+        } else if (pin) {
+          playMedia(uris, option, pin);
         } else {
           playMedia(uris, option);
         }

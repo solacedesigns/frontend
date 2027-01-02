@@ -1,5 +1,8 @@
 import type { CommandOptions } from "./commandOptions";
 import type {
+  HiddenTrack,
+  ItemMapping,
+  MediaItemImage,
   StatisticsDistributionItem,
   StatisticsGranularity,
   StatisticsGroupBy,
@@ -27,11 +30,13 @@ export class StatisticsApi {
     period: StatisticsPeriod = "week",
     limit = 50,
     users: StatisticsUsers = {},
+    latest_first = false,
   ): Promise<StatisticsTopItemResult[]> {
     return this.sendStatisticsCommand("statistics/top_items", {
       media_type,
       period,
       limit,
+      latest_first,
       ...users,
     });
   }
@@ -48,11 +53,23 @@ export class StatisticsApi {
     });
   }
 
+  public async getListeningTimeOverTime(
+    period: StatisticsPeriod = "week",
+    granularity: StatisticsGranularity = "day",
+    users: StatisticsUsers = {},
+  ): Promise<StatisticsTimeSeriesPoint[]> {
+    return this.sendStatisticsCommand("statistics/listening_time_over_time", {
+      period,
+      granularity,
+      ...users,
+    });
+  }
+
   public async getListeningActivity(
     period: StatisticsPeriod = "week",
     users: StatisticsUsers = {},
   ): Promise<StatisticsHeatmapPoint[]> {
-    return this.sendStatisticsCommand("statistics/listening_activity", {
+    return this.sendStatisticsCommand("statistics/listening_time_activity", {
       period,
       ...users,
     });
@@ -99,6 +116,40 @@ export class StatisticsApi {
   /** The current user's wrap of the last three whole months, null when there is none. */
   public async getSeasonalWrap(): Promise<StatisticsSeasonalWrap | null> {
     return this.sendStatisticsCommand("statistics/seasonal_wrap", {});
+  }
+
+  public async hideTrack(
+    item_id: string,
+    provider: string,
+    name: string,
+    image?: MediaItemImage | null,
+    options?: CommandOptions,
+  ): Promise<void> {
+    return this.sendCommand(
+      "statistics/hide_track",
+      { item_id, provider, name, image: image ?? null },
+      options,
+    );
+  }
+
+  public async showTrack(
+    item_id: string,
+    provider: string,
+    options?: CommandOptions,
+  ): Promise<void> {
+    return this.sendCommand(
+      "statistics/show_track",
+      { item_id, provider },
+      options,
+    );
+  }
+
+  public async listHiddenTracks(): Promise<HiddenTrack[]> {
+    return this.sendCommand(
+      "statistics/list_hidden_tracks",
+      {},
+      { suppressGlobalError: true },
+    );
   }
 
   private sendStatisticsCommand<T>(

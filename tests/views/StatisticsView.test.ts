@@ -1,3 +1,4 @@
+import StatisticsAudiobooksSection from "@/components/statistics/StatisticsAudiobooksSection.vue";
 import StatisticsPeriodSelect from "@/components/statistics/StatisticsPeriodSelect.vue";
 import StatisticsLibraryInfo from "@/components/statistics/StatisticsLibraryInfo.vue";
 import StatisticsUserSelect from "@/components/statistics/StatisticsUserSelect.vue";
@@ -6,8 +7,11 @@ import type {
   StatisticsData,
   StatisticsSection,
 } from "@/composables/useStatistics";
+import api from "@/plugins/api";
 import {
+  ArtistType,
   MediaType,
+  Scope,
   type StatisticsTopItemResult,
   type StatisticsUsers,
   type User,
@@ -27,6 +31,7 @@ const {
   routerPush,
   hasScope,
   toastWarning,
+  listHiddenTracks,
 } = vi.hoisted(() => ({
   statistics: {} as {
     data: { value: StatisticsData };
@@ -43,8 +48,24 @@ const {
   routerPush: vi.fn(),
   hasScope: vi.fn(),
   toastWarning: vi.fn(),
+  listHiddenTracks: vi.fn(),
 }));
 
+vi.mock("@/plugins/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/plugins/api")>();
+  return {
+    ...actual,
+    default: {
+      ...actual.default,
+      listHiddenTracks,
+      getLibraryArtistTypes: vi.fn(),
+      subscribe: vi.fn(() => vi.fn()),
+    },
+  };
+});
+vi.mock("@/plugins/eventbus", () => ({
+  eventbus: { on: vi.fn(), off: vi.fn() },
+}));
 vi.mock("@/plugins/auth", () => ({ authManager: { hasScope } }));
 vi.mock("vue-sonner", () => ({ toast: { warning: toastWarning } }));
 
@@ -54,7 +75,7 @@ vi.mock("@/composables/useStatistics", () => ({
   useStatisticsUsers: () => statisticsUsers,
 }));
 vi.mock("@/composables/useEscapeBack", () => ({ useEscapeBack: vi.fn() }));
-// the artwork components pull in Vuetify, which is not what is tested here
+// the artwork components are not what is tested here
 vi.mock("@/components/MediaItemThumb.vue", () => ({
   default: { name: "MediaItemThumb", template: "<span />" },
 }));
@@ -106,6 +127,13 @@ const emptyData = (): StatisticsData => ({
   listeningTime: [],
   genreDistribution: [],
   decadeDistribution: [],
+  audiobookPodcastListeningOverTime: [],
+  finishedAudiobooks: [],
+  audiobookListeningTime: [],
+  podcastListeningTime: [],
+  authorListeningTime: [],
+  narratorListeningTime: [],
+  radioListeningTime: [],
 });
 
 beforeEach(() => {
@@ -128,6 +156,12 @@ beforeEach(() => {
   routerPush.mockReset();
   hasScope.mockReset();
   hasScope.mockReturnValue(false);
+  listHiddenTracks.mockReset();
+  listHiddenTracks.mockResolvedValue([]);
+  vi.spyOn(api, "getLibraryArtistTypes").mockResolvedValue([
+    ArtistType.AUTHOR,
+    ArtistType.NARRATOR,
+  ]);
 });
 
 afterEach(() => {
@@ -212,7 +246,7 @@ describe("StatisticsView", () => {
 
     const options = useStatistics.mock.calls[0][0];
     expect(options.period.value).toBe("month");
-    expect(options.sections).toHaveLength(7);
+    expect(options.sections).toHaveLength(14);
   });
 
   it("shows the empty state of each section when nothing was played", () => {
@@ -260,6 +294,50 @@ describe("StatisticsView", () => {
     expect(rows[1].find('[role="img"]').attributes("aria-label")).toBe(
       "25% of the plays of number one",
     );
+  });
+
+  it("shows audiobook and podcast listening time only to those who listened", async () => {
+    const wrapper = mountView();
+    expect(wrapper.text()).not.toContain("Audiobooks and podcasts");
+
+    statistics.data.value = {
+      ...emptyData(),
+      audiobookPodcastListeningOverTime: [
+        { timestamp: "2026-10-13", value: 5400 },
+        { timestamp: "2026-10-14", value: 1800 },
+      ],
+      audiobookListeningTime: [{ name: "Dune", minutes: 95 }],
+      podcastListeningTime: [{ name: "The Daily", minutes: 25 }],
+      authorListeningTime: [{ name: "Frank Herbert", minutes: 95 }],
+      narratorListeningTime: [{ name: "Scott Brick", minutes: 95 }],
+    };
+    await flushPromises();
+    const section = wrapper.findComponent(StatisticsAudiobooksSection);
+
+    expect(section.text()).toContain("Audiobooks and podcasts");
+    expect(section.text()).toContain("2 h");
+    expect(section.text()).toContain("Dune1 h 35 min");
+    expect(section.text()).toContain("The Daily25 min");
+    expect(section.text()).toContain("Frank Herbert");
+    section.getComponent(Tabs).vm.$emit("update:modelValue", "narrator");
+    await flushPromises();
+    expect(section.text()).toContain("Scott Brick");
+    expect(section.text()).not.toContain("Frank Herbert");
+  });
+
+  it("shows the top radio stations only to those who listened", async () => {
+    const wrapper = mountView();
+    expect(wrapper.text()).not.toContain("Top radio stations");
+
+    statistics.data.value = {
+      ...emptyData(),
+      radioListeningTime: [{ name: "Radio One", minutes: 95 }],
+    };
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Top radio stations");
+    expect(wrapper.text()).toContain("Radio One1 h 35 min");
+    expect(wrapper.text()).not.toContain("Audiobooks and podcasts");
   });
 
   it("keeps a new period in the url", async () => {
@@ -340,5 +418,64 @@ describe("StatisticsView", () => {
     await wrapper.find('button[aria-label="Back"]').trigger("click");
 
     expect(routerPush).toHaveBeenCalledWith({ name: "discover" });
+  });
+
+  it("shows the manage hidden tracks button when viewing own statistics with LIBRARY_WRITE", async () => {
+    hasScope.mockImplementation(
+      (scope: Scope) => scope === Scope.LIBRARY_WRITE,
+    );
+    listHiddenTracks.mockResolvedValue([{ item: {}, hidden_at: 0 }]);
+    const wrapper = mountView();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Manage hidden tracks");
+  });
+
+  it("hides the manage hidden tracks button without LIBRARY_WRITE scope", () => {
+    hasScope.mockReturnValue(false);
+    const wrapper = mountView();
+
+    expect(wrapper.text()).not.toContain("Manage hidden tracks");
+  });
+
+  it("hides the manage hidden tracks button when viewing other users' statistics", () => {
+    hasScope.mockReturnValue(true);
+    // canSelectUsers (USERS_IMPERSONATE) = true, so users=["alice"] makes includesOtherUsers = true
+    const wrapper = mountView({ users: ["alice"] });
+
+    expect(wrapper.text()).not.toContain("Manage hidden tracks");
+  });
+
+  it("disables the manage hidden tracks button when no tracks are hidden", async () => {
+    hasScope.mockImplementation(
+      (scope: Scope) => scope === Scope.LIBRARY_WRITE,
+    );
+    listHiddenTracks.mockResolvedValue([]);
+    const wrapper = mountView();
+    await flushPromises();
+
+    const btn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("Manage hidden tracks"));
+    expect(btn).toBeDefined();
+    expect(btn!.attributes("disabled")).toBeDefined();
+  });
+
+  it("navigates to hidden tracks when the manage button is clicked", async () => {
+    hasScope.mockImplementation(
+      (scope: Scope) => scope === Scope.LIBRARY_WRITE,
+    );
+    listHiddenTracks.mockResolvedValue([{ item: {}, hidden_at: 0 }]);
+    const wrapper = mountView();
+    await flushPromises();
+
+    const btn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("Manage hidden tracks"));
+    await btn!.trigger("click");
+
+    expect(routerPush).toHaveBeenCalledWith({
+      name: "statistics-hidden-tracks",
+    });
   });
 });

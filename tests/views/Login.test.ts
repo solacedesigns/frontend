@@ -30,6 +30,11 @@ import {
   takeReturnedLink,
 } from "@/helpers/external_login";
 import { isKnownServer, rememberKnownServer } from "@/helpers/known_servers";
+import { preventAutoLaunch } from "@/helpers/login_page";
+import {
+  isPasskeyUseRemembered,
+  rememberPasskeyUse,
+} from "@/helpers/passkey_use";
 import { createCodeChallenge } from "@/helpers/pkce";
 import { buttonWithText } from "../components/login/helpers";
 import { passkeyMethod, signInMethod } from "../fixtures/sign_in_methods";
@@ -1664,6 +1669,7 @@ describe("signing in with a passkey", () => {
       access_token: "the-token",
     });
     mocks.authenticateWithToken.mockResolvedValue({ user: person });
+    setLocation("?user_code=RB4CSU66", `https://${HOST}`);
     const wrapper = await mountServerPage(redirecting);
 
     await pressPasskey(wrapper);
@@ -1675,6 +1681,8 @@ describe("signing in with a passkey", () => {
     expect(wrapper.emitted("authenticated")).toEqual([
       [{ token: "the-token", user: person }],
     ]);
+    // the code of a device is for the app
+    expect(window.location.search).toBe("?user_code=RB4CSU66");
   });
 
   it("shows progress while the prompt is open and nothing once it is closed", async () => {
@@ -1724,6 +1732,396 @@ describe("signing in with a passkey", () => {
       "Couldn't start the sign-in. Please try again.",
     );
     expectReady(wrapper);
+  });
+
+  describe("picked at the username field", () => {
+    const requests = () =>
+      getCredential.mock.calls.map(([options]) => ({
+        mediation: options.mediation,
+        aborted: options.signal?.aborted,
+      }));
+    const pending = { mediation: "conditional", aborted: false };
+    const aborted = { mediation: "conditional", aborted: true };
+    const prompt = { mediation: undefined, aborted: undefined };
+    let pick: (credential: unknown) => void;
+    let picked: unknown;
+
+    beforeEach(async () => {
+      picked = await getCredential();
+      getCredential.mockReset();
+      getCredential.mockImplementation(
+        ({ signal }: CredentialRequestOptions) =>
+          new Promise((resolve, reject) => {
+            pick = resolve;
+            signal?.addEventListener("abort", () => reject(signal.reason));
+          }),
+      );
+      vi.stubGlobal(
+        "PublicKeyCredential",
+        class {
+          static isConditionalMediationAvailable = async () => true;
+        },
+      );
+    });
+
+    it("signs in like the button does", async () => {
+      const person = user({ user_id: "person" });
+      mocks.finishPasskeySignIn.mockResolvedValue({
+        success: true,
+        access_token: "the-token",
+      });
+      mocks.authenticateWithToken.mockResolvedValue({ user: person });
+      const wrapper = await mountServerPage();
+      expect(requests()).toEqual([pending]);
+      expectReady(wrapper);
+
+      pick(picked);
+      await flushPromises();
+
+      expect(mocks.finishPasskeySignIn).toHaveBeenCalledExactlyOnceWith(
+        "challenge-1",
+        expect.objectContaining({ id: "AQ" }),
+      );
+      expect(wrapper.emitted("authenticated")).toEqual([
+        [{ token: "the-token", user: person }],
+      ]);
+      expect(getCredential).toHaveBeenCalledOnce();
+    });
+
+    it("shows why the server refused it and offers them again", async () => {
+      mocks.finishPasskeySignIn.mockResolvedValue({
+        success: false,
+        error: "Refused",
+        translation_key: "passkey_sign_in_failed",
+      });
+      const wrapper = await mountServerPage();
+
+      pick(picked);
+      await flushPromises();
+
+      expect(signInError(wrapper)).toContain("Choose another one");
+      expectReady(wrapper);
+      expect(requests().at(-1)).toEqual(pending);
+      expect(getCredential).toHaveBeenCalledTimes(2);
+    });
+
+    it("makes way for the prompt of the button, without an error", async () => {
+      const wrapper = await mountServerPage();
+      let abortedAtPress: boolean | undefined;
+      const { signal } = getCredential.mock.calls[0][0];
+      mocks.startPasskeySignIn.mockImplementationOnce(async () => {
+        abortedAtPress = signal.aborted;
+        return {
+          challenge_id: "challenge-2",
+          options: { challenge: "AQ", rpId: HOST },
+        };
+      });
+
+      await pressPasskey(wrapper);
+
+      expect(abortedAtPress).toBe(true);
+      expect(requests()).toEqual([aborted, prompt]);
+      expect(signInError(wrapper)).toBeUndefined();
+      expect(buttons(wrapper)[0].attributes("aria-busy")).toBe("true");
+    });
+
+    it("stops for a password sign-in and starts again when that is refused", async () => {
+      const wrapper = await mountServerPage();
+      await wrapper
+        .find('input[autocomplete~="username"]')
+        .setValue("regular-user");
+      const password = wrapper.find('input[type="password"]');
+      await password.setValue("wrong");
+
+      await password.trigger("keyup.enter");
+      expect(wrapper.emitted("authenticated")).toHaveLength(1);
+      await flushPromises();
+      expect(requests()).toEqual([aborted]);
+      expect(signInError(wrapper)).toBeUndefined();
+
+      (
+        wrapper.vm as unknown as {
+          handleAuthenticationError: (error: unknown) => void;
+        }
+      ).handleAuthenticationError(new Error("Wrong"));
+      await flushPromises();
+      expect(requests()).toEqual([aborted, pending]);
+    });
+
+    it("stops for another sign-in method", async () => {
+      mocks.startAuthorization.mockReturnValue(new Promise(() => {}));
+      const wrapper = await mountServerPage();
+
+      await buttons(wrapper)[1].trigger("click");
+      await flushPromises();
+
+      expect(requests()).toEqual([aborted]);
+    });
+
+    it("stops when the page goes away", async () => {
+      const wrapper = await mountServerPage();
+
+      wrapper.unmount();
+
+      expect(requests()).toEqual([aborted]);
+    });
+
+    it.each([
+      ["passkeys only work on another address", "https://music.lan"],
+      ["another server is connected", `https://${HOST}`],
+    ])("is not offered when %s", async (_when, origin) => {
+      setLocation("", origin);
+      mocks.api.baseUrl = "https://music.lan";
+
+      await mountServerPage(redirecting);
+
+      expect(mocks.startPasskeySignIn).not.toHaveBeenCalled();
+    });
+
+    it("is not offered without a passkey to sign in with", async () => {
+      await mountServerPage(signInMethod({ provider_id: "other" }));
+
+      expect(mocks.startPasskeySignIn).not.toHaveBeenCalled();
+    });
+
+    it("is not offered without the username field", async () => {
+      mockSignInOptions({
+        methods: [passkeyMethod],
+        passkey_rp_id: HOST,
+        password_enabled: false,
+      });
+      mockHostedFrontend();
+      const wrapper = mountLogin();
+      await flushPromises();
+
+      expect(buttons(wrapper)).toHaveLength(1);
+      expect(mocks.startPasskeySignIn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("with a prompt that opens by itself", () => {
+    const requests = () =>
+      getCredential.mock.calls.map(([options]) => options.mediation);
+    const isConditionalMediationAvailable = vi.fn();
+    let credential: unknown;
+    let answerPrompt: PromiseWithResolvers<unknown>;
+
+    async function openRemotePage() {
+      const app = "app.music-assistant.io";
+      setLocation(`?remote_id=${remoteId}`, `https://${app}`);
+      mocks.api.isRemoteConnection.value = true;
+      mocks.currentRemoteId.value = remoteId;
+      mocks.api.baseUrl = "";
+      mockSignInOptions({ methods: [passkeyMethod], passkey_rp_id: app });
+      const wrapper = mountLogin();
+      await flushPromises();
+      return wrapper;
+    }
+
+    beforeEach(async () => {
+      rememberPasskeyUse("server-id");
+      credential = await getCredential();
+      answerPrompt = Promise.withResolvers();
+      getCredential.mockReset();
+      getCredential.mockImplementation(
+        ({ mediation }: CredentialRequestOptions) =>
+          mediation ? new Promise(() => {}) : answerPrompt.promise,
+      );
+      isConditionalMediationAvailable.mockReset().mockResolvedValue(true);
+      vi.stubGlobal(
+        "PublicKeyCredential",
+        class {
+          static readonly isConditionalMediationAvailable =
+            isConditionalMediationAvailable;
+        },
+      );
+      mocks.authenticateWithToken.mockResolvedValue({ user: user() });
+    });
+
+    it("signs in, without asking at the username field first", async () => {
+      mocks.finishPasskeySignIn.mockResolvedValue({
+        success: true,
+        access_token: "the-token",
+      });
+      const wrapper = await mountServerPage();
+      expect(requests()).toEqual([undefined]);
+      expect(isConditionalMediationAvailable).not.toHaveBeenCalled();
+      expect(buttons(wrapper)[0].attributes("aria-busy")).toBe("true");
+
+      answerPrompt.resolve(credential);
+      await flushPromises();
+
+      expect(wrapper.emitted("authenticated")).toEqual([
+        [{ token: "the-token", user: user() }],
+      ]);
+      expect(getCredential).toHaveBeenCalledOnce();
+      expect(isPasskeyUseRemembered("server-id")).toBe(true);
+    });
+
+    it("asks before the username field does when the stored session is refused", async () => {
+      mocks.getToken.mockReturnValue("stored-token");
+      // as api shows a refused token in its state
+      mocks.authenticateWithToken.mockImplementationOnce(async () => {
+        mocks.apiState.value = "authenticating";
+        await Promise.resolve();
+        mocks.apiState.value = "auth_required";
+        throw new Error("expired");
+      });
+      await mountServerPage();
+
+      expect(requests()).toEqual([undefined]);
+      expect(isConditionalMediationAvailable).not.toHaveBeenCalled();
+      expect(mocks.startPasskeySignIn).toHaveBeenCalledOnce();
+    });
+
+    it("shows the normal page once it is closed, and opens once per tab", async () => {
+      const wrapper = await mountServerPage();
+
+      answerPrompt.reject(new DOMException("", "NotAllowedError"));
+      await flushPromises();
+
+      expect(labels(wrapper)).toContain("Sign in with a passkey");
+      expect(
+        wrapper.find('input[autocomplete~="username"]').attributes("disabled"),
+      ).toBeUndefined();
+      expectReady(wrapper);
+      expect(signInError(wrapper)).toBeUndefined();
+      expect(requests()).toEqual([undefined, "conditional"]);
+      expect(isPasskeyUseRemembered("server-id")).toBe(true);
+
+      wrapper.unmount();
+      await mountServerPage();
+      expect(requests().slice(2)).toEqual(["conditional"]);
+    });
+
+    it("does not come back for a passkey the server refused", async () => {
+      mocks.finishPasskeySignIn.mockResolvedValue({
+        success: false,
+        error: "Refused",
+        translation_key: "passkey_sign_in_failed",
+      });
+      const wrapper = await mountServerPage();
+
+      answerPrompt.resolve(credential);
+      await flushPromises();
+
+      expect(signInError(wrapper)).toContain("Choose another one");
+      expect(isPasskeyUseRemembered("server-id")).toBe(false);
+    });
+
+    it("is for a browser that signed in with a passkey before", async () => {
+      localStorage.clear();
+      mocks.finishPasskeySignIn.mockResolvedValue({
+        success: true,
+        access_token: "the-token",
+      });
+      const wrapper = await mountServerPage();
+      expect(requests()).toEqual(["conditional"]);
+      expect(isPasskeyUseRemembered("server-id")).toBe(false);
+
+      await pressPasskey(wrapper);
+      answerPrompt.resolve(credential);
+      await flushPromises();
+      expect(isPasskeyUseRemembered("server-id")).toBe(true);
+
+      wrapper.unmount();
+      sessionStorage.clear();
+      getCredential.mockClear();
+      await mountServerPage();
+      expect(requests()).toEqual([undefined]);
+    });
+
+    it("opens over Remote Access on a server that is known here", async () => {
+      rememberKnownServer(remoteId);
+
+      await openRemotePage();
+
+      expect(requests()).toEqual([undefined]);
+    });
+
+    it("stays closed on a server that is new on this device, also after continuing", async () => {
+      const wrapper = await openRemotePage();
+      expect(requests()).toEqual([]);
+
+      await buttonWithText(wrapper, "Continue to sign in")!.trigger("click");
+      await flushPromises();
+
+      expect(requests()).toEqual(["conditional"]);
+    });
+
+    it.each([
+      [
+        "a passkey was only used on another server",
+        () => {
+          localStorage.clear();
+          rememberPasskeyUse("other-server");
+        },
+      ],
+      ["the user signed out in this tab", preventAutoLaunch],
+      [
+        "the complete login page is asked for",
+        () => setLocation("?local=1", `https://${HOST}`),
+      ],
+      [
+        "the app is in the Home Assistant sidebar",
+        () => setLocation("hassio_ingress/server/", `https://${HOST}`),
+      ],
+      [
+        "the page is for a dashboard",
+        () => mocks.isDashboardViewer.mockReturnValue(true),
+      ],
+    ])("stays closed when %s", async (_when, arrange) => {
+      arrange();
+
+      await mountServerPage();
+
+      expect(requests()).toEqual(["conditional"]);
+    });
+
+    it.each([
+      [
+        "passkeys only work on another address",
+        () => {
+          setLocation("", "https://music.lan");
+          mocks.api.baseUrl = "https://music.lan";
+        },
+      ],
+      [
+        "another page frames the app",
+        () => {
+          vi.spyOn(window, "top", "get").mockReturnValue({} as Window);
+        },
+      ],
+    ])("stays closed when %s", async (_when, arrange) => {
+      arrange();
+
+      await mountServerPage(redirecting);
+
+      expect(mocks.startPasskeySignIn).not.toHaveBeenCalled();
+      expect(mocks.startAuthorization).not.toHaveBeenCalled();
+    });
+
+    it("stays closed when nobody has a passkey on the server", async () => {
+      await mountServerPage(signInMethod({ provider_id: "other" }));
+
+      expect(getCredential).not.toHaveBeenCalled();
+      expect(mocks.startAuthorization).not.toHaveBeenCalled();
+    });
+
+    it("gives way to the method that the administrator lets open by itself", async () => {
+      mockSignInOptions({
+        methods: [passkeyMethod, pocketId],
+        passkey_rp_id: HOST,
+        auto_launch_provider_id: pocketId.provider_id,
+      });
+      mockHostedFrontend();
+
+      const wrapper = mountLogin();
+      await flushPromises();
+
+      expect(wrapper.text()).toContain("Taking you to Pocket ID…");
+      expect(getCredential).not.toHaveBeenCalled();
+    });
   });
 
   describe("on a page that is not on the address of the passkeys", () => {
@@ -1824,6 +2222,16 @@ describe("a failed sign-in on the login form", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("leaves the code of a device in the address for the app", async () => {
+    setLocation("?user_code=RB4CSU66");
+    const wrapper = await mountForm();
+
+    await signInWithPassword(wrapper);
+
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(window.location.search).toBe("?user_code=RB4CSU66");
   });
 
   it("shows a wrong password at the password field", async () => {
@@ -1983,6 +2391,37 @@ describe("a sign-in returned on a direct connection", () => {
     expect(mocks.setToken).not.toHaveBeenCalled();
     expect(mocks.routerReplace).toHaveBeenCalledExactlyOnceWith("/albums");
     expect(window.location.href).toBe("http://localhost:3000/#/albums");
+  });
+
+  it("brings the code of a device back into the address", async () => {
+    mockHomeAssistant();
+    setLocation("?user_code=RB4CSU66");
+
+    await startHomeAssistantSignIn();
+    setLocation(`?code=the-code&state=${state}`);
+    const wrapper = mountLogin();
+
+    await flushPromises();
+    expect(wrapper.emitted("authenticated")).toHaveLength(1);
+    expect(window.location.search).toBe("?user_code=RB4CSU66");
+  });
+
+  it("brings the code of a device back when the server can't be reached", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockHomeAssistant();
+    setLocation("?user_code=RB4CSU66");
+    await startHomeAssistantSignIn();
+    setLocation(`?code=the-code&state=${state}`);
+    mocks.serverInfo.value = null;
+    vi.useFakeTimers();
+
+    const wrapper = mountLogin();
+    await vi.advanceTimersByTimeAsync(15100);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Try Again");
+    expect(mocks.exchangeAuthCode).not.toHaveBeenCalled();
+    expect(window.location.search).toBe("?user_code=RB4CSU66");
   });
 
   it("shows why Home Assistant refused it and offers the button again", async () => {
@@ -2270,6 +2709,19 @@ describe("a stored token and the server it was stored for", () => {
     setLocation(`?remote=1&remote_id=${remoteIdA}`);
 
     expectSignedIn(await visit());
+  });
+
+  it("connects with a remote_id and leaves the code of a device for the app", async () => {
+    storeToken(`remote:${remoteIdA}`);
+    setLocation(
+      `stable/?remote_id=${remoteIdA}&user_code=RB4CSU66`,
+      "https://app.music-assistant.io",
+    );
+
+    expectSignedIn(await visit());
+
+    expect(mocks.connectRemote).toHaveBeenCalledExactlyOnceWith(remoteIdA);
+    expect(window.location.search).toBe("?user_code=RB4CSU66");
   });
 
   it("asks to sign in for a stored remote ID of another server", async () => {
@@ -2586,6 +3038,21 @@ describe("a stored token and the server it was stored for", () => {
 
       expect(mocks.authenticateWithToken).not.toHaveBeenCalled();
       expect(localStorage.getItem("ma_access_token")).toBeNull();
+    });
+
+    it("is taken without the code of a device next to it", async () => {
+      const returnAddress = await startSignIn({
+        query: `stable/?remote_id=${remoteIdA}&user_code=RB4CSU66`,
+      });
+      mocks.getStoredRemoteId.mockReturnValue(remoteIdA);
+
+      const wrapper = await returnTo(
+        returnAddress,
+        Object.fromEntries(returnAddress.searchParams),
+      );
+
+      expect(wrapper.emitted("authenticated")).toHaveLength(1);
+      expect(window.location.search).toBe("?user_code=RB4CSU66");
     });
 
     it("is taken once per started sign-in", async () => {
@@ -3220,7 +3687,7 @@ describe("credentials field input behavior", () => {
     );
 
     expect(usernameInput.attributes()).toMatchObject({
-      autocomplete: "username",
+      autocomplete: "username webauthn",
       autocapitalize: "none",
       autocorrect: "off",
       spellcheck: "false",
@@ -3268,7 +3735,7 @@ describe("the sign-in policy of the server", () => {
   }
 
   function hasPasswordForm(wrapper: VueWrapper) {
-    return wrapper.find('input[autocomplete="username"]').exists();
+    return wrapper.find('input[autocomplete~="username"]').exists();
   }
 
   async function expectNothingOpens(wrapper: VueWrapper) {

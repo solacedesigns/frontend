@@ -41,6 +41,17 @@
             :users="allUsers"
           />
           <StatisticsPeriodSelect v-model="period" />
+          <Button
+            v-if="canManageHiddenTracks"
+            variant="outline"
+            size="sm"
+            class="gap-1.5"
+            :disabled="hiddenTrackCount === 0"
+            @click="router.push({ name: 'statistics-hidden-tracks' })"
+          >
+            <ChartColumnOff class="size-4" aria-hidden="true" />
+            {{ $t("statistics_manage_hidden_tracks") }}
+          </Button>
         </div>
       </header>
 
@@ -98,20 +109,41 @@
           :loading="loading"
           :error="failed.has('listeningTime')"
         />
-        <ListeningHeatmapCard
-          class="flex-[3_1_520px] px-6 py-5"
-          :data="data.listeningActivity"
-          :loading="loading"
-          :error="failed.has('listeningActivity')"
-          :includes-other-users="includesOtherUsers"
-        />
+        <div class="flex min-w-0 flex-[3_1_520px] flex-col gap-4">
+          <ListeningHeatmapCard
+            class="grow px-6 py-5"
+            :data="data.listeningActivity"
+            :loading="loading"
+            :error="failed.has('listeningActivity')"
+            :includes-other-users="includesOtherUsers"
+          />
+          <!-- not everyone listens to radio -->
+          <StatisticsTimeRankingCard
+            v-if="
+              data.radioListeningTime.length || failed.has('radioListeningTime')
+            "
+            :title="$t('statistics_top_radio_stations')"
+            :listening-time="data.radioListeningTime"
+            :loading="loading"
+            :error="failed.has('radioListeningTime')"
+            min-height-class="min-h-[112px]"
+          />
+        </div>
       </div>
+
+      <StatisticsAudiobooksSection
+        :data="data"
+        :failed="failed"
+        :period="period"
+        :loading="loading"
+      />
 
       <StatisticsMostPlayed
         class="mt-2"
         :tracks="data.topTracks"
         :loading="loading"
         :error="failed.has('topTracks')"
+        :in-own-statistics="canManageHiddenTracks"
       />
 
       <StatisticsTopItemsTable
@@ -121,6 +153,7 @@
         :tracks="data.topTracks"
         :tracks-loading="loading"
         :tracks-error="failed.has('topTracks')"
+        :in-own-statistics="canManageHiddenTracks"
       />
     </div>
   </section>
@@ -129,12 +162,14 @@
 <script setup lang="ts">
 import ListeningHeatmapCard from "@/components/statistics/ListeningHeatmapCard.vue";
 import StatisticsArtistTimeCard from "@/components/statistics/StatisticsArtistTimeCard.vue";
+import StatisticsAudiobooksSection from "@/components/statistics/StatisticsAudiobooksSection.vue";
 import StatisticsDecadeCard from "@/components/statistics/StatisticsDecadeCard.vue";
 import StatisticsGenreCard from "@/components/statistics/StatisticsGenreCard.vue";
 import StatisticsHeroCard from "@/components/statistics/StatisticsHeroCard.vue";
 import StatisticsListeningWindowCard from "@/components/statistics/StatisticsListeningWindowCard.vue";
 import StatisticsMostPlayed from "@/components/statistics/StatisticsMostPlayed.vue";
 import StatisticsPeriodSelect from "@/components/statistics/StatisticsPeriodSelect.vue";
+import StatisticsTimeRankingCard from "@/components/statistics/StatisticsTimeRankingCard.vue";
 import StatisticsTopArtistCard from "@/components/statistics/StatisticsTopArtistCard.vue";
 import StatisticsTopItemsTable from "@/components/statistics/StatisticsTopItemsTable.vue";
 import StatisticsUserSelect from "@/components/statistics/StatisticsUserSelect.vue";
@@ -157,9 +192,12 @@ import {
   type StatisticsUsers,
 } from "@/plugins/api/interfaces";
 import { authManager } from "@/plugins/auth";
+import { eventbus } from "@/plugins/eventbus";
+import api from "@/plugins/api";
 import { store } from "@/plugins/store";
+import ChartColumnOff from "@/components/icons/ChartColumnOff.vue";
 import { ArrowLeft } from "@lucide/vue";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { toast } from "vue-sonner";
 import { $t } from "@/plugins/i18n";
@@ -196,6 +234,25 @@ const users = computed({
 const canSelectUsers = computed(() =>
   authManager.hasScope(Scope.USERS_IMPERSONATE),
 );
+const canManageHiddenTracks = computed(
+  () => authManager.hasScope(Scope.LIBRARY_WRITE) && !includesOtherUsers.value,
+);
+const hiddenTrackCount = ref<number | null>(null);
+async function refreshHiddenCount() {
+  if (!canManageHiddenTracks.value) return;
+  try {
+    hiddenTrackCount.value = (await api.listHiddenTracks()).length;
+  } catch {
+    // ignore errors; button stays enabled when count is unknown
+  }
+}
+onMounted(() => {
+  void refreshHiddenCount();
+  eventbus.on("statisticsHiddenTracksChanged", refreshHiddenCount);
+});
+onBeforeUnmount(() => {
+  eventbus.off("statisticsHiddenTracksChanged", refreshHiddenCount);
+});
 const shownUsers = computed(() => (canSelectUsers.value ? users.value : {}));
 // "you" and "your" only fit the current user's own statistics
 const includesOtherUsers = computed(
@@ -260,6 +317,13 @@ const {
     "listeningTime",
     "genreDistribution",
     "decadeDistribution",
+    "audiobookPodcastListeningOverTime",
+    "finishedAudiobooks",
+    "audiobookListeningTime",
+    "podcastListeningTime",
+    "authorListeningTime",
+    "narratorListeningTime",
+    "radioListeningTime",
   ],
 });
 // the wrap is the signed-in user's own, whichever users are shown

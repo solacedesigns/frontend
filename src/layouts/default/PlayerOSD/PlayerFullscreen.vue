@@ -1,18 +1,11 @@
 <template>
-  <v-dialog
-    v-model="store.showFullscreenPlayer"
-    fullscreen
-    :scrim="false"
-    transition="dialog-bottom-transition"
-    z-index="9000"
-    :retain-focus="false"
-    persistent
-    no-click-animation
-  >
-    <v-card
+  <PlayerFullscreenPanel :open="store.showFullscreenPlayer">
+    <!-- Scrolls when the window is too short for the controls. The shadow shows
+         above the card while it is swiped down. -->
+    <div
       ref="cardRef"
       data-player-panel
-      class="fullscreen-player-card"
+      class="fullscreen-player-card z-0 overflow-x-hidden overflow-y-auto [overflow-wrap:break-word] shadow-[0_11px_15px_-7px_rgb(0_0_0/0.2),0_24px_38px_3px_rgb(0_0_0/0.14),0_9px_46px_8px_rgb(0_0_0/0.12)]"
       :style="[{ background: backgroundColor }, overlayVars]"
     >
       <div
@@ -55,13 +48,12 @@
         swipe-anywhere
         @dismiss="store.showFullscreenPlayer = false"
       />
-      <v-toolbar
+      <!-- 64px high whatever the font size of the browser -->
+      <header
         data-panel-drag-region
-        class="v-toolbar-default"
-        :class="{ 'v-toolbar--compact': store.mobileLayout }"
-        color="transparent"
+        class="flex h-[64px] flex-none items-center overflow-hidden"
       >
-        <template #prepend>
+        <div class="ms-[4px] flex items-center">
           <!-- kept next to the drag handle: kiosk WebViews can turn a swipe
                down into a native pull-to-refresh -->
           <Button
@@ -72,8 +64,16 @@
           >
             <ChevronDownIcon class="size-5" />
           </Button>
-        </template>
-        <template #append>
+        </div>
+        <!-- Line the trailing menu button up with the per-row menu buttons in
+             the queue list below: those sit 18px from the column's right edge
+             (10px column + 8px row padding) with a 32px button, so this 36px
+             button needs a 16px end margin for the two to share a vertical
+             centre; the compact 32px phone button sits at the same 18px. -->
+        <div
+          class="ms-auto flex items-center"
+          :class="store.mobileLayout ? 'me-[18px]' : 'me-[16px]'"
+        >
           <PlayerFullscreenHeaderControls
             :lyrics-state="lyricsState"
             :lyrics-active="showLyrics"
@@ -92,8 +92,8 @@
           >
             <EllipsisVerticalIcon />
           </Button>
-        </template>
-      </v-toolbar>
+        </div>
+      </header>
 
       <!-- content -->
       <div class="main">
@@ -123,12 +123,16 @@
               :artwork-url="vinyl.artwork_url"
               :playing="true"
             />
-            <v-img
+            <div
               v-else-if="store.activePlayer?.powered != false && artworkUrl"
-              :src="artworkUrl"
-              :alt="$t('tooltip.artwork')"
-              @error="markArtworkFailed"
-            />
+              class="flex aspect-square h-full max-w-full items-center"
+            >
+              <NowPlayingCover
+                square
+                :src="artworkUrl"
+                @error="markArtworkFailed"
+              />
+            </div>
             <!-- fallback: display player icon in box -->
             <div
               v-else
@@ -156,20 +160,24 @@
             <!-- the external source streaming the media shown below -->
             <NowPlayingSourceBadge class="main-media-details-source" />
             <!-- player name as title if its powered off-->
-            <v-card-title
+            <div
               v-if="store.activePlayer?.powered == false"
-              :style="`font-size: ${titleFontSize};font-weight:600;`"
+              data-testid="now-playing-title"
+              :class="TITLE_CLASS"
+              :style="{ fontSize: titleFontSize }"
             >
               {{
                 store.activePlayer
                   ? getPlayerDisplayName(store.activePlayer)
                   : ""
               }}
-            </v-card-title>
+            </div>
             <!-- the playing chapter, or the media title -->
-            <v-card-title
+            <div
               v-else-if="store.activePlayer?.current_media?.title"
-              :style="`font-size: ${titleFontSize};font-weight:600;cursor:pointer;`"
+              data-testid="now-playing-title"
+              :class="[TITLE_CLASS, 'cursor-pointer']"
+              :style="{ fontSize: titleFontSize }"
               @click="openCurrentTrackDetails"
             >
               <MarqueeText :sync="playerMarqueeSync">
@@ -178,11 +186,13 @@
                   store.activePlayer.current_media.title
                 }}
               </MarqueeText>
-            </v-card-title>
+            </div>
             <!-- no player selected message -->
-            <v-card-title
+            <div
               v-else
-              :style="`font-size: ${titleFontSize};font-weight:600;cursor:pointer;`"
+              data-testid="now-playing-title"
+              :class="[TITLE_CLASS, 'cursor-pointer']"
+              :style="{ fontSize: titleFontSize }"
               @click="store.showPlayersMenu = true"
             >
               <MarqueeText :sync="playerMarqueeSync">
@@ -192,28 +202,36 @@
                     : $t("no_player")
                 }}
               </MarqueeText>
-            </v-card-title>
+            </div>
 
             <!-- SUBTITLE -->
 
             <!-- SUBTITLE: player powered off -->
-            <v-card-subtitle
+            <div
               v-if="store.activePlayer?.powered == false"
-              class="text-[1.25rem] font-medium tracking-normal min-[960px]:text-[1.5rem] min-[960px]:font-normal min-[1280px]:text-[2.125rem]"
+              :class="
+                cn(
+                  SUBTITLE_CLASS,
+                  'text-[1.25rem] leading-[1.425] font-medium tracking-normal min-[960px]:text-[1.5rem] min-[960px]:font-normal min-[1280px]:text-[2.125rem]',
+                )
+              "
             >
               {{ $t("off") }}
-            </v-card-subtitle>
+            </div>
 
             <!-- subtitle: the book or episode under its chapter, else the album;
                  placeholder when empty so the artwork above keeps a constant size -->
-            <v-card-subtitle
+            <div
               v-else-if="
                 store.activePlayer?.current_media &&
                 (playingChapter || showAlbumSubtitle)
               "
-              :style="`font-size: ${subTitleFontSize};${
-                playingChapter || albumSubtitle ? 'cursor:pointer;' : ''
-              }`"
+              data-testid="now-playing-subtitle"
+              :class="[
+                SUBTITLE_CLASS,
+                { 'cursor-pointer': playingChapter || albumSubtitle },
+              ]"
+              :style="{ fontSize: subTitleFontSize }"
               @click="
                 playingChapter ? openCurrentTrackDetails() : onAlbumClick()
               "
@@ -225,20 +243,23 @@
                     : albumSubtitle || " "
                 }}
               </MarqueeText>
-            </v-card-subtitle>
+            </div>
 
             <!-- subtitle: artist; placeholder when empty, as above.
                  On radio the title above is the station and this line is
                  blank, so the track actually on air takes the empty slot
                  rather than adding a line of its own. -->
-            <v-card-subtitle
+            <div
               v-if="
                 store.activePlayer?.powered != false &&
                 store.activePlayer?.current_media
               "
-              :style="`font-size: ${subTitleFontSize};${
-                store.activePlayer.current_media.artist ? 'cursor:pointer;' : ''
-              }`"
+              data-testid="now-playing-subtitle"
+              :class="[
+                SUBTITLE_CLASS,
+                { 'cursor-pointer': store.activePlayer.current_media.artist },
+              ]"
+              :style="{ fontSize: subTitleFontSize }"
               @click="openCurrentArtistDetails"
             >
               <MarqueeText :sync="playerMarqueeSync">
@@ -248,34 +269,34 @@
                   " "
                 }}
               </MarqueeText>
-            </v-card-subtitle>
+            </div>
 
             <!-- subtitle: show / DJ / episode blurb. Either the station
                  sent one in its stream metadata, or the log server knows
                  who is on air. No placeholder: for most stations neither
                  source has an answer and the line would be permanently
                  blank. -->
-            <v-card-subtitle
+            <div
               v-if="showLine"
-              class="caption main-media-details-stream-description"
-              :style="`font-size: ${descriptionFontSize};`"
+              :class="SUBTITLE_CLASS"
+              :style="{ fontSize: descriptionFontSize }"
             >
               {{ showLine }}
-            </v-card-subtitle>
+            </div>
 
             <!-- subtitle: queue ended or empty; an active third party source
                  is named by the badge above instead -->
-            <v-card-subtitle v-if="queueEnded" class="caption">
+            <div v-if="queueEnded" :class="[SUBTITLE_CLASS, 'text-[0.875rem]']">
               {{ $t("queue_ended") }}
-            </v-card-subtitle>
-            <v-card-subtitle
+            </div>
+            <div
               v-else-if="
                 store.activePlayerQueue && store.activePlayerQueue.items == 0
               "
-              class="caption"
+              :class="[SUBTITLE_CLASS, 'text-[0.875rem]']"
             >
               {{ $t("nothing_playing") }}
-            </v-card-subtitle>
+            </div>
           </div>
         </div>
 
@@ -289,11 +310,13 @@
           <div v-if="showLyrics" class="lyrics-wrapper">
             <LyricsViewer
               :media-item="store.curQueueItem?.media_item"
-              :position="lyricsElapsedTime"
+              :active="lyricsVisible"
               :stream-details="store.curQueueItem?.streamdetails"
               :text-color="sliderColor"
               :lyrics="currentLyrics.plain"
               :lrc-lyrics="currentLyrics.synced"
+              :word-lyrics="currentLyrics.words"
+              :accurate-time="accurateTime"
               :offset="lyricsOffset"
               :sync-disabled="isEpisode && !transcriptSyncEnabled"
             />
@@ -435,12 +458,16 @@
               :artwork-url="vinyl.artwork_url"
               :playing="true"
             />
-            <v-img
+            <div
               v-else-if="artworkUrl"
-              :src="artworkUrl"
-              :alt="$t('tooltip.artwork')"
-              @error="markArtworkFailed"
-            />
+              class="flex aspect-square h-full max-w-full items-center"
+            >
+              <NowPlayingCover
+                square
+                :src="artworkUrl"
+                @error="markArtworkFailed"
+              />
+            </div>
             <!-- fallback: display player icon in box -->
             <div
               v-else
@@ -599,8 +626,8 @@
       </div>
 
       <PlaybackSpeedDialog v-model:open="playbackSpeedDialogOpen" />
-    </v-card>
-  </v-dialog>
+    </div>
+  </PlayerFullscreenPanel>
 </template>
 
 <script setup lang="ts">
@@ -615,8 +642,9 @@ import VinylArtwork from "@/components/VinylArtwork.vue";
 import VinylTrackDetails from "@/components/VinylTrackDetails.vue";
 import ArtworkBackdrop from "@/components/ArtworkBackdrop.vue";
 import { Button } from "@/components/ui/button";
-import { useLyricsElapsedTime } from "@/composables/lyrics/useLyricsElapsedTime";
+import { useWordLyricsClock } from "@/composables/lyrics/useWordLyricsClock";
 import { useLyricsOffset } from "@/composables/lyrics/useLyricsOffset";
+import { useTrackLyrics } from "@/composables/lyrics/useTrackLyrics";
 import { useActiveTrackWaveform } from "@/composables/useActiveTrackWaveform";
 import { useArtworkBackground } from "@/composables/useArtworkBackground";
 import { useCommandCenter } from "@/composables/useCommandCenter";
@@ -641,6 +669,7 @@ import {
   isSpeakerPlayer,
 } from "@/helpers/players";
 import { ImageColorPalette, formatDuration } from "@/helpers/utils";
+import { cn } from "@/lib/utils";
 import LyricsOffsetMenuControl from "@/layouts/default/PlayerOSD/LyricsOffsetMenuControl.vue";
 import PlaybackSpeedDialog from "@/layouts/default/PlayerOSD/PlaybackSpeedDialog.vue";
 import FavoriteMenuBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/FavoriteMenuBtn.vue";
@@ -650,11 +679,13 @@ import PreviousBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/PreviousBt
 import RepeatBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/RepeatBtn.vue";
 import ShuffleBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/ShuffleBtn.vue";
 import SkipBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/SkipBtn.vue";
+import NowPlayingCover from "@/layouts/default/PlayerOSD/NowPlayingCover.vue";
 import NowPlayingSourceBadge from "@/layouts/default/PlayerOSD/NowPlayingSourceBadge.vue";
 import { useNowPlayingStream } from "@/composables/nowPlayingStream";
 import { useOnAir } from "@/composables/useOnAir";
 import { useVinylNowPlaying } from "@/composables/useVinylNowPlaying";
 import PlayerFullscreenHeaderControls from "@/layouts/default/PlayerOSD/PlayerFullscreenHeaderControls.vue";
+import PlayerFullscreenPanel from "@/layouts/default/PlayerOSD/PlayerFullscreenPanel.vue";
 import PlayerVolume from "@/layouts/default/PlayerOSD/PlayerVolume.vue";
 import QueueChapterList from "@/layouts/default/PlayerOSD/QueueChapterList.vue";
 import QueueAutoplayFooter from "@/layouts/default/PlayerOSD/QueueAutoplayFooter.vue";
@@ -718,13 +749,17 @@ import {
   ref,
   watch,
   watchEffect,
-  type ComponentPublicInstance,
 } from "vue";
 import QueueBtn from "./PlayerControlBtn/QueueBtn.vue";
 import PlayerTimeline from "./PlayerTimeline.vue";
 
 const { showSkip } = useSkipControls();
 const { open: openCommandCenter } = useCommandCenter();
+
+const TITLE_CLASS =
+  "flex-none truncate px-4 py-2 leading-[1.6] font-semibold tracking-[0.0125em]";
+const SUBTITLE_CLASS =
+  "flex-none truncate px-4 leading-[1.425] tracking-[0.0178571429em] opacity-60 dark:opacity-70";
 
 const MIN_HEIGHT_SHOW_FULL_DETAILS = 750;
 // The player select button is important enough to keep pinned at the bottom in
@@ -857,21 +892,15 @@ const playBtnStyle = computed(() => {
 
 const playerMarqueeSync = new MarqueeTextSync();
 
-// The dialog keeps its content mounted after the first open, so a drag-to-close
-// leaves PanelDragHandle's inline transform/opacity on the card; clear them
-// when the player is opened again.
-const cardRef = ref<ComponentPublicInstance | HTMLElement | null>(null);
+// Opened again before the panel has slid away, the card is still the one that was
+// swiped down; clear the inline transform/opacity PanelDragHandle left on it.
+const cardRef = ref<HTMLElement | null>(null);
 watch(
   () => store.showFullscreenPlayer,
   async (isOpen) => {
     if (!isOpen) return;
     await nextTick();
-    // template refs may resolve to either a component instance or a plain element
-    const raw = cardRef.value;
-    const el =
-      raw instanceof HTMLElement
-        ? raw
-        : ((raw?.$el ?? undefined) as HTMLElement | undefined);
+    const el = cardRef.value;
     if (!el?.dataset.dragDismissed) return;
     delete el.dataset.dragDismissed;
     el.style.removeProperty("transform");
@@ -891,7 +920,6 @@ type LyricsSubject =
       kind: "stream";
       title: string;
       artist: string;
-      album?: string;
       duration?: number;
     };
 
@@ -907,7 +935,6 @@ const lyricsSubject = computed<LyricsSubject | null>(() => {
       kind: "stream",
       title: streamMeta.title,
       artist: streamMeta.artist,
-      album: streamMeta.album ?? undefined,
       duration: streamMeta.duration ?? undefined,
     };
   }
@@ -930,30 +957,33 @@ const isEpisode = computed(
 );
 // An episode the provider already marked as having no transcript is skipped
 // outright; null means the provider cannot tell, so we still ask.
-const hasReadableText = computed(
-  () =>
-    !!lyricsSubject.value ||
-    (isEpisode.value &&
-      store.curQueueItem?.media_item?.metadata?.has_transcript !== false),
+const hasReadableText = computed(() =>
+  isEpisode.value
+    ? store.curQueueItem?.media_item?.metadata?.has_transcript !== false
+    : !!lyricsSubject.value,
 );
 
-// Local reactive state for lyrics
-const currentLyrics = ref<{ plain: string | null; synced: string | null }>({
-  plain: null,
-  synced: null,
-});
+const {
+  lyrics: currentLyrics,
+  loading: trackLyricsLoading,
+  load: loadTrackLyrics,
+  reset: resetTrackLyrics,
+} = useTrackLyrics();
 
 const hasLyrics = computed(() => {
   const plain = currentLyrics.value.plain;
   const synced = currentLyrics.value.synced;
   return (
     (!!plain && plain.trim().length > 0) ||
-    (!!synced && synced.trim().length > 0)
+    (!!synced && synced.trim().length > 0) ||
+    !!currentLyrics.value.words?.length
   );
 });
 
-// True while we're fetching lyrics for the current track.
-const lyricsLoading = ref(false);
+const transcriptOrStreamLoading = ref(false);
+const lyricsLoading = computed(
+  () => trackLyricsLoading.value || transcriptOrStreamLoading.value,
+);
 
 // Drives the lyrics header button: whether lyrics can be shown, are loading,
 // or are unavailable (and why).
@@ -961,8 +991,6 @@ const lyricsState = computed<
   "available" | "loading" | "unavailable-song" | "none"
 >(() => {
   if (!store.curQueueItem) return "none";
-  // only tracks have lyrics and only podcast episodes have a transcript, so the
-  // button is hidden for anything else
   if (!hasReadableText.value) return "none";
   if (lyricsLoading.value) return "loading";
   if (hasLyrics.value) return "available";
@@ -1001,13 +1029,17 @@ const toggleLyrics = () => {
   showLyrics.value = !showLyrics.value;
 };
 
-// This component stays mounted while the dialog is closed and the lyrics panel
+// This component stays mounted while the player is closed and the lyrics panel
 // keeps its state across open/close, so both are checked: the ~60fps loop only
 // runs while the lyrics viewer it feeds is actually on screen.
 const lyricsVisible = computed(
   () => store.showFullscreenPlayer && showLyrics.value,
 );
-const { elapsedTime: lyricsElapsedTime } = useLyricsElapsedTime(lyricsVisible);
+// The player clock is only used when the music carries word timings; line-level
+// lyrics keep the queue clock they have always used.
+const { accurateTime } = useWordLyricsClock(
+  computed(() => currentLyrics.value.words),
+);
 
 // If the panel was opened optimistically while lyrics were still loading but
 // the track turns out to have none, close it again so we don't show an empty
@@ -1097,27 +1129,22 @@ const cuesToLrc = (cues: TranscriptCue[]) =>
     })
     .join("\n");
 
-// Fetch lyrics for the current track (only when fullscreen player is open)
+// Load lyrics or a transcript only while the fullscreen player is open.
 let lyricsLoadGeneration = 0;
 const fetchLyrics = async () => {
   const generation = ++lyricsLoadGeneration;
-  // Clear lyrics immediately
-  currentLyrics.value = { plain: null, synced: null };
+  resetTrackLyrics();
+  transcriptOrStreamLoading.value = false;
+
+  if (!store.showFullscreenPlayer || !hasReadableText.value) return;
 
   const subject = lyricsSubject.value;
   const mediaItem = store.curQueueItem?.media_item;
+  if (subject?.kind === "track") return loadTrackLyrics(subject.track);
 
-  // Show the loading state right away so the header button doesn't flash
-  // "unavailable" before we've looked anything up.
-  lyricsLoading.value = hasReadableText.value && store.showFullscreenPlayer;
-
-  if (!store.showFullscreenPlayer || !hasReadableText.value) {
-    lyricsLoading.value = false;
-    return;
-  }
-
-  if (isEpisode.value && mediaItem) {
-    try {
+  transcriptOrStreamLoading.value = true;
+  try {
+    if (mediaItem?.media_type === MediaType.PODCAST_EPISODE) {
       const [text, cues] = await api.getPodcastEpisodeTranscript(
         mediaItem.item_id,
         mediaItem.provider,
@@ -1126,72 +1153,37 @@ const fetchLyrics = async () => {
       currentLyrics.value = {
         plain: text,
         synced: cues?.length ? cuesToLrc(cues) : null,
+        words: null,
       };
-    } catch (error) {
+    } else if (subject?.kind === "stream") {
+      // The station's album label can differ from the lyrics database entry.
+      const [plain, synced] = await api.getLyricsByName(
+        subject.title,
+        subject.artist,
+        undefined,
+        subject.duration,
+      );
       if (generation !== lyricsLoadGeneration) return;
-      console.error("Failed to fetch podcast transcript:", error);
-    } finally {
-      if (generation === lyricsLoadGeneration) lyricsLoading.value = false;
-    }
-    return;
-  }
-
-  if (!subject) return;
-  // Check if lyrics are already in metadata. Only a real track carries any;
-  // a stream names a song without holding anything about it.
-  if (subject.kind === "track") {
-    const existingPlain = subject.track.metadata.lyrics?.trim() || null;
-    const existingSynced = subject.track.metadata.lrc_lyrics?.trim() || null;
-
-    if (existingPlain || existingSynced) {
-      currentLyrics.value = { plain: existingPlain, synced: existingSynced };
-      lyricsLoading.value = false;
-      return;
-    }
-  }
-
-  // Fetch lyrics from API
-  try {
-    const [lyrics, lrcLyrics] =
-      subject.kind === "track"
-        ? await api.getTrackLyrics(subject.track)
-        : // The album a station reports is often not the one the lyrics database
-          // filed the song under, and a mismatch loses the match outright, so ask
-          // on artist and title alone.
-          await api.getLyricsByName(
-            subject.title,
-            subject.artist,
-            undefined,
-            subject.duration,
-          );
-    // a newer track change started while awaiting; this result is stale
-    if (generation !== lyricsLoadGeneration) return;
-
-    if (subject.kind === "stream") {
       // Most lyrics come back timed, but nothing tells us where the song started
       // inside the stream, so show the words without trying to follow them.
       currentLyrics.value = {
-        plain: stripLrcTimestamps(lrcLyrics) ?? lyrics,
+        plain: stripLrcTimestamps(synced) ?? plain,
         synced: null,
-      };
-      return;
-    }
-
-    currentLyrics.value = { plain: lyrics, synced: lrcLyrics };
-
-    // Also update the media item's metadata for future reference
-    if (lyrics || lrcLyrics) {
-      subject.track.metadata = {
-        ...subject.track.metadata,
-        ...(lyrics && { lyrics }),
-        ...(lrcLyrics && { lrc_lyrics: lrcLyrics }),
+        words: null,
       };
     }
   } catch (error) {
     if (generation !== lyricsLoadGeneration) return;
-    console.error("Failed to fetch track lyrics:", error);
+    console.error(
+      isEpisode.value
+        ? "Failed to fetch podcast transcript:"
+        : "Failed to fetch radio lyrics:",
+      error,
+    );
   } finally {
-    if (generation === lyricsLoadGeneration) lyricsLoading.value = false;
+    if (generation === lyricsLoadGeneration) {
+      transcriptOrStreamLoading.value = false;
+    }
   }
 };
 
@@ -1421,7 +1413,7 @@ const onAlbumClick = async function () {
 const playbackSpeedDialogOpen = ref(false);
 
 // a route change closes the full screen player from under whatever is on top of
-// it, and vuetify then unmounts this card - the dialog has to go first, or it
+// it, and the panel then unmounts this card - the dialog has to go first, or it
 // leaves the app-wide dialog flag set and reappears on the next open
 watch(
   () => store.showFullscreenPlayer,
@@ -1567,7 +1559,7 @@ const openQueueMenu = function (evt: Event) {
 // reka-ui sets this on the content of its open menus, popovers and dialogs
 const OPEN_LAYER = "[data-dismissable-layer]";
 
-// Handle Escape key to close fullscreen player (since persistent disables default behavior)
+// Handle Escape key to close fullscreen player
 const onKeydown = (e: KeyboardEvent) => {
   if (e.key === "Escape" && artworkOnlyOpen.value) {
     e.preventDefault();
@@ -1675,12 +1667,6 @@ onBeforeUnmount(() => {
 <style scoped>
 .fullscreen-player-card {
   box-sizing: border-box;
-  /* y is left to Vuetify, which holds it at auto from a more specific
-     .v-dialog > .v-overlay__content > .v-card. That keeps the card scrollable
-     when the viewport is too short for .player-bottom (flex-shrink: 0) to
-     fit; clipping instead would put the play button out of reach of the wheel
-     and of any pan global.css has not refused. */
-  overflow-x: hidden;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1689,6 +1675,9 @@ onBeforeUnmount(() => {
   /* Containing block for the visualizer layer (z-index 0); everything else
      is lifted above it so the canvas renders strictly behind the content. */
   position: relative;
+  /* A card opened again right after a swipe fades back in. Not a utility: those
+     are !important and would block the inline transition of PanelDragHandle. */
+  transition: opacity 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .fullscreen-player-card
@@ -1916,20 +1905,6 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   cursor: pointer;
 }
-.artwork-only-view {
-  z-index: 20;
-}
-.main-media-details-image .v-img {
-  /* Fallback for engines without container query units; they drop the pair below and collapse the image to 0x0. */
-  width: 100%;
-  height: auto;
-  width: min(100cqi, 100cqh);
-  height: min(100cqi, 100cqh);
-  flex: 0 0 auto;
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-  overflow: hidden;
-}
 
 .main-media-details-image-alt {
   height: 100% !important;
@@ -2089,23 +2064,6 @@ onBeforeUnmount(() => {
 .mediacontrols-right > div {
   display: inline-flex;
   align-items: center;
-}
-
-.v-toolbar :deep(.v-toolbar-title) {
-  text-align: center;
-}
-
-/* Line the trailing menu button up with the per-row menu buttons in the queue
-   list below: those sit 18px from the column's right edge (10px column + 8px
-   row padding) with a 32px button, so this 36px button needs a 16px end margin
-   for the two to share a vertical centre; the compact 32px phone button sits
-   at the same 18px. */
-.v-toolbar :deep(.v-toolbar__append) {
-  margin-inline-end: 16px;
-}
-
-.v-toolbar--compact :deep(.v-toolbar__append) {
-  margin-inline-end: 18px;
 }
 
 div,

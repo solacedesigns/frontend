@@ -734,6 +734,7 @@ describe("Providers", () => {
       name: "Spotify",
       supported_features: [ProviderFeature.CREATE_GROUP_PLAYER],
       supported_artist_types: [],
+      owner: null,
       type: ProviderType.PLAYER,
     });
 
@@ -1644,6 +1645,28 @@ describe("Providers with something that moved to the community catalog", () => {
     ).toEqual(["radio"]);
   });
 
+  it.each([
+    { enabled: true, autoUpdate: true, told: true },
+    { enabled: true, autoUpdate: false, told: false },
+    { enabled: false, autoUpdate: true, told: false },
+  ])(
+    "says that updates install automatically only when they do: $told with the catalog $enabled and automatic updates $autoUpdate",
+    async ({ enabled, autoUpdate, told }) => {
+      apiMock.getCoreConfig.mockResolvedValue({
+        values: {
+          community_catalog_enabled: { value: enabled },
+          auto_update: { value: autoUpdate },
+        },
+      } as unknown as CoreConfig);
+
+      const wrapper = await mountProviders(ProviderStatus.LOADED);
+
+      expect(
+        wrapper.getComponent(CommunityMovedNotice).props("autoUpdate"),
+      ).toBe(told);
+    },
+  );
+
   it("dismisses one with the server", async () => {
     apiMock.dismissCommunityNotice.mockResolvedValue(undefined);
     const wrapper = await mountProviders(ProviderStatus.LOADED);
@@ -1818,6 +1841,7 @@ describe("Providers for a member", () => {
       name: "Own Spotify",
       supported_features: [],
       supported_artist_types: [],
+      owner: null,
       type: ProviderType.MUSIC,
     });
 
@@ -2339,7 +2363,6 @@ async function mountWithConfigs(
         // the panel holds the list, its heading and its add button
         SettingsListPanel: false,
         ProviderLabelFilter: false,
-        "v-icon": true,
       },
     },
   });

@@ -65,10 +65,25 @@
   --color-overlay-muted-border: var(--overlay-muted-border);
 }
 
+/* The corner sizes the app is designed with. Plain rules, as the --radius-*
+   tokens hold other sizes that are used on purpose. */
+.rounded {
+  border-radius: 4px !important;
+}
+.rounded-sm {
+  border-radius: 2px !important;
+}
+.rounded-lg {
+  border-radius: 8px !important;
+}
+.rounded-xl {
+  border-radius: 24px !important;
+}
+
 :root {
   color-scheme: light;
   --radius: 0.625rem;
-  /* Light theme - matching Vuetify light */
+  /* Light theme */
   --background: #f5f5f5;
   --foreground: #000000;
   --card: #ffffff;
@@ -113,7 +128,7 @@
 
 .dark {
   color-scheme: dark;
-  /* Dark theme - matching Vuetify dark */
+  /* Dark theme */
   --background: #181818;
   --foreground: #ffffff;
   --card: #232323;

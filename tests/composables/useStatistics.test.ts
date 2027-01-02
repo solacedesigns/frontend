@@ -1,6 +1,7 @@
 import {
   GENRE_DISTRIBUTION_LIMIT,
   PLAYLOG_REFRESH_DEBOUNCE_MS,
+  PROGRESS_REFRESH_INTERVAL_MS,
   TOP_ITEMS_LIMIT,
   useStatistics,
   useStatisticsTopItems,
@@ -8,6 +9,7 @@ import {
   type StatisticsSection,
   type TopItemsMediaType,
 } from "@/composables/useStatistics";
+import { eventbus } from "@/plugins/eventbus";
 import { ConnectionState } from "@/plugins/api";
 import {
   EventType,
@@ -30,6 +32,7 @@ const { api, unsubscribe, toastError } = vi.hoisted(() => ({
     getPlaysOverTime: vi.fn(),
     getListeningActivity: vi.fn(),
     getListeningTime: vi.fn(),
+    getListeningTimeOverTime: vi.fn(),
     getGenreDistribution: vi.fn(),
     getDecadeDistribution: vi.fn(),
     getAllUsers: vi.fn(),
@@ -60,6 +63,15 @@ const ALL_SECTIONS: StatisticsSection[] = [
   "listeningTime",
   "genreDistribution",
   "decadeDistribution",
+];
+const LISTENING_SECTIONS: StatisticsSection[] = [
+  "audiobookPodcastListeningOverTime",
+  "finishedAudiobooks",
+  "audiobookListeningTime",
+  "podcastListeningTime",
+  "authorListeningTime",
+  "narratorListeningTime",
+  "radioListeningTime",
 ];
 
 const scopes: EffectScope[] = [];
@@ -121,11 +133,15 @@ function topItem(
   } as StatisticsTopItemResult;
 }
 
-function emitPlaylog(userid: string | null, fullyPlayed: boolean): void {
+function emitPlaylog(
+  userid: string | null,
+  fullyPlayed: boolean,
+  mediaType = MediaType.TRACK,
+): void {
   for (const [, listener] of api.subscribe.mock.calls) {
     (listener as (event: EventMessage) => void)({
       event: EventType.PLAYLOG_UPDATED,
-      data: { userid, fully_played: fullyPlayed },
+      data: { userid, fully_played: fullyPlayed, media_type: mediaType },
     } as EventMessage);
   }
 }
@@ -139,6 +155,7 @@ describe("useStatistics", () => {
       api.getPlaysOverTime,
       api.getListeningActivity,
       api.getListeningTime,
+      api.getListeningTimeOverTime,
       api.getGenreDistribution,
       api.getDecadeDistribution,
     ]) {
@@ -198,6 +215,32 @@ describe("useStatistics", () => {
       expect(statistics.failed.value.size).toBe(0);
     },
   );
+
+  it("loads the finished books and the audiobook, podcast and radio listening time of the period", async () => {
+    const users = { users: ["alice"] };
+    setupStatistics(LISTENING_SECTIONS, true, undefined, users);
+    await flushPromises();
+
+    expect(api.getListeningTimeOverTime).toHaveBeenCalledExactlyOnceWith(
+      "week",
+      "day",
+      users,
+    );
+    expect(api.getTopItems).toHaveBeenCalledExactlyOnceWith(
+      MediaType.AUDIOBOOK,
+      "week",
+      500,
+      users,
+      true,
+    );
+    expect(api.getListeningTime.mock.calls).toEqual([
+      ["week", "audiobook", 10, users],
+      ["week", "podcast", 10, users],
+      ["week", "author", 10, users],
+      ["week", "narrator", 10, users],
+      ["week", "radio", 5, users],
+    ]);
+  });
 
   it("requests only the sections asked for", async () => {
     setupStatistics(["playsOverTime"]);
@@ -417,6 +460,32 @@ describe("useStatistics", () => {
     },
   );
 
+  it.each([MediaType.AUDIOBOOK, MediaType.PODCAST_EPISODE, MediaType.RADIO])(
+    "refreshes for unfinished %s progress, but only once per interval",
+    async (mediaType) => {
+      vi.useFakeTimers();
+      setupStatistics(["playsOverTime"]);
+      await flushPromises();
+      const loadsAfter = (ms: number) => {
+        vi.advanceTimersByTime(ms);
+        return api.getPlaysOverTime.mock.calls.length;
+      };
+
+      emitPlaylog("self", false, mediaType);
+      expect(loadsAfter(PLAYLOG_REFRESH_DEBOUNCE_MS)).toBe(2);
+
+      emitPlaylog("self", false, mediaType);
+      expect(loadsAfter(PROGRESS_REFRESH_INTERVAL_MS - 1)).toBe(2);
+      emitPlaylog("self", false, mediaType);
+      expect(loadsAfter(1)).toBe(3);
+
+      // a finished track does not wait for the interval
+      emitPlaylog("self", false, mediaType);
+      emitPlaylog("self", true);
+      expect(loadsAfter(PLAYLOG_REFRESH_DEBOUNCE_MS)).toBe(4);
+    },
+  );
+
   it("keeps the current data on screen during a background refresh", async () => {
     vi.useFakeTimers();
     api.getTopItems.mockResolvedValueOnce([topItem("first")]);
@@ -461,6 +530,44 @@ describe("useStatistics", () => {
 
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(api.getPlaysOverTime).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads immediately (no debounce) when a hidden track changes", async () => {
+    vi.useFakeTimers();
+    setupStatistics(["playsOverTime"]);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(1);
+
+    eventbus.emit("statisticsHiddenTracksChanged");
+    // no timer advance needed — the reload fires synchronously via the callback
+    await flushPromises();
+
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels a pending playlog debounce when a hidden track changes", async () => {
+    vi.useFakeTimers();
+    setupStatistics(["playsOverTime"]);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(1);
+
+    // start the debounce timer
+    emitPlaylog("self", true);
+    // hidden tracks event fires before the debounce expires
+    eventbus.emit("statisticsHiddenTracksChanged");
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(2);
+
+    // the cancelled debounce should not trigger an extra reload
+    vi.advanceTimersByTime(PLAYLOG_REFRESH_DEBOUNCE_MS);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(2);
+
+    // progress on an unfinished item schedules a refresh again
+    emitPlaylog("self", false, MediaType.AUDIOBOOK);
+    vi.advanceTimersByTime(PLAYLOG_REFRESH_DEBOUNCE_MS);
+    await flushPromises();
+    expect(api.getPlaysOverTime).toHaveBeenCalledTimes(3);
   });
 });
 

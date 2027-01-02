@@ -4,6 +4,7 @@ import LyricsViewer from "@/components/LyricsViewer.vue";
 import MenuItemIcon from "@/components/MenuItemIcon.vue";
 import type { ContextMenuItem } from "@/helpers/context_menu_item";
 import { useLyricsOffset } from "@/composables/lyrics/useLyricsOffset";
+import { registerPlayerClock } from "@/helpers/playerClock";
 import PlayerFullscreen from "@/layouts/default/PlayerOSD/PlayerFullscreen.vue";
 import QueueBookmarkRow from "@/layouts/default/PlayerOSD/QueueBookmarkRow.vue";
 import RepeatBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/RepeatBtn.vue";
@@ -12,8 +13,11 @@ import SkipBtn from "@/layouts/default/PlayerOSD/PlayerControlBtn/SkipBtn.vue";
 import type { MusicAssistantApi } from "@/plugins/api";
 import {
   MediaType,
+  type MediaItemLyrics,
   PlaybackState,
+  PlayerFeature,
   ProviderFeature,
+  type StreamDetails,
 } from "@/plugins/api/interfaces";
 import {
   flushPromises,
@@ -33,6 +37,7 @@ import {
 import { h, nextTick, ref } from "vue";
 import { toast } from "vue-sonner";
 import { providerInstance } from "../fixtures/providerInstance";
+import { streamDetails } from "../fixtures/streamDetails";
 import type { VinylSnapshot } from "@/helpers/vinylNowPlaying";
 
 const vinyl = ref<VinylSnapshot | null>(null);
@@ -53,9 +58,16 @@ vi.mock("@/plugins/api", async () => {
     providers: {},
     subscribe: vi.fn(() => vi.fn()),
     subscribe_multi: vi.fn(() => vi.fn()),
-    getTrackLyrics: vi.fn<MusicAssistantApi["getTrackLyrics"]>(),
-    getPodcastEpisodeTranscript:
-      vi.fn<MusicAssistantApi["getPodcastEpisodeTranscript"]>(),
+    getTrackLyrics: vi
+      .fn<MusicAssistantApi["getTrackLyrics"]>()
+      .mockResolvedValue([null, null]),
+    getTrackWordLyrics: vi
+      .fn<MusicAssistantApi["getTrackWordLyrics"]>()
+      .mockResolvedValue(null),
+    getLyricsByName: vi.fn<MusicAssistantApi["getLyricsByName"]>(),
+    getPodcastEpisodeTranscript: vi
+      .fn<MusicAssistantApi["getPodcastEpisodeTranscript"]>()
+      .mockResolvedValue([null, null]),
     playerCommandSeek: vi.fn<MusicAssistantApi["playerCommandSeek"]>(),
     playMedia: vi.fn<MusicAssistantApi["playMedia"]>(),
     sendCommand: vi.fn(),
@@ -193,6 +205,8 @@ vi.mock("@/plugins/eventbus", () => ({
 
 const NOW = 1_700_000_000;
 const QUEUE_ID = "q1";
+const TITLE = '[data-testid="now-playing-title"]';
+const SUBTITLE = '[data-testid="now-playing-subtitle"]';
 
 interface Chapter {
   position: number;
@@ -210,6 +224,7 @@ interface TestStore {
     group_members?: string[];
     source_list?: unknown[];
     sound_mode_list?: unknown[];
+    supported_features?: PlayerFeature[];
     playback_state?: PlaybackState;
     current_media?: {
       image_url?: string;
@@ -235,10 +250,17 @@ interface TestStore {
       item_id?: string;
       provider?: string;
       media_type: MediaType;
-      metadata?: { chapters?: Chapter[]; has_transcript?: boolean | null };
+      metadata?: {
+        chapters?: Chapter[];
+        has_transcript?: boolean | null;
+        lyrics?: string | null;
+        lrc_lyrics?: string | null;
+        word_lyrics?: MediaItemLyrics[] | null;
+      };
       provider_mappings?: { provider_instance: string; item_id: string }[];
     };
-    streamdetails?: { provider: string; item_id: string };
+    streamdetails?: Pick<StreamDetails, "provider" | "item_id"> &
+      Partial<Pick<StreamDetails, "stream_metadata">>;
   };
   showFullscreenPlayer: boolean;
   showPlayersMenu: boolean;
@@ -257,10 +279,6 @@ interface TestApi {
   >;
 }
 
-// Records scheduled callbacks instead of running them, so a test can see how
-// many frames the component's lyrics clock has pending.
-let pendingFrames: Map<number, FrameRequestCallback>;
-let nextRafId: number;
 let wrapper: VueWrapper | undefined;
 
 /** Put a playing queue on the active player, the way the store reports one. */
@@ -314,28 +332,11 @@ async function seedPlayingQueue(): Promise<void> {
 
 beforeEach(() => {
   vinyl.value = null;
-  pendingFrames = new Map();
-  nextRafId = 0;
-  vi.stubGlobal(
-    "requestAnimationFrame",
-    vi.fn((callback: FrameRequestCallback) => {
-      const id = ++nextRafId;
-      pendingFrames.set(id, callback);
-      return id;
-    }),
-  );
-  vi.stubGlobal(
-    "cancelAnimationFrame",
-    vi.fn((id: number) => {
-      pendingFrames.delete(id);
-    }),
-  );
 });
 
 afterEach(async () => {
   wrapper?.unmount();
   wrapper = undefined;
-  vi.unstubAllGlobals();
 
   const { store } = await import("@/plugins/store");
   const api = (await import("@/plugins/api")).default;
@@ -373,14 +374,9 @@ describe("PlayerFullscreen chapter queue", () => {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
       global: {
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
           // rendered, so its chapter and bookmark rows can be checked here
           QueueChapterList: false,
-          "v-card-title": { template: '<div class="title"><slot /></div>' },
-          "v-card-subtitle": {
-            template: '<div class="subtitle"><slot /></div>',
-          },
           MarqueeText: { template: "<span><slot /></span>" },
         },
       },
@@ -409,12 +405,12 @@ describe("PlayerFullscreen chapter queue", () => {
 
   it("titles the playing chapter above the book with the queue hidden", async () => {
     const fullscreen = await mountChapterQueue(false);
-    expect(fullscreen.get(".title").text()).toBe("First");
-    expect(fullscreen.get(".subtitle").text()).toBe("Book");
+    expect(fullscreen.get(TITLE).text()).toBe("First");
+    expect(fullscreen.get(SUBTITLE).text()).toBe("Book");
 
     await vi.advanceTimersByTimeAsync(51_000);
     await nextTick();
-    expect(fullscreen.get(".title").text()).toBe("Second");
+    expect(fullscreen.get(TITLE).text()).toBe("Second");
   });
 
   it("seeks to a chapter start without reloading the media", async () => {
@@ -637,23 +633,34 @@ describe("PlayerFullscreen chapter queue", () => {
 });
 
 describe("PlayerFullscreen lyrics clock", () => {
-  it("only runs while the lyrics panel is on screen", async () => {
+  it("only enables the lyrics clock while the lyrics panel is on screen", async () => {
     await seedPlayingQueue();
     const { store } = await import("@/plugins/store");
     const testStore = store as unknown as TestStore;
+    testStore.curQueueItem = {
+      queue_item_id: "item-1",
+      media_item: {
+        item_id: "track-1",
+        provider: "library",
+        media_type: MediaType.TRACK,
+        metadata: { lyrics: "hello" },
+      },
+    };
+    testStore.showFullscreenPlayer = true;
 
     wrapper = shallowMount(PlayerFullscreen, {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        stubs: {
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
+        },
+      },
     });
     await nextTick();
+    const viewer = () => wrapper!.findComponent(LyricsViewer);
 
-    // The component stays mounted while the dialog is closed.
-    expect(pendingFrames.size).toBe(0);
-
-    testStore.showFullscreenPlayer = true;
-    await nextTick();
     // Open, but showing the queue rather than the lyrics.
-    expect(pendingFrames.size).toBe(0);
+    expect(viewer().exists()).toBe(false);
 
     // The lyrics toggle lives on a header button inside the dialog, which a
     // shallow mount does not render, so the panel is opened through the binding
@@ -661,11 +668,267 @@ describe("PlayerFullscreen lyrics clock", () => {
     const vm = wrapper.vm as unknown as { showLyrics: boolean };
     vm.showLyrics = true;
     await nextTick();
-    expect(pendingFrames.size).toBe(1);
+    expect(viewer().props("active")).toBe(true);
+    expect(viewer().props("position")).toBeUndefined();
 
     testStore.showFullscreenPlayer = false;
     await nextTick();
-    expect(pendingFrames.size).toBe(0);
+    expect(viewer().props("active")).toBe(false);
+  });
+});
+
+describe("PlayerFullscreen lyrics lookup", () => {
+  it("updates untimed radio lyrics when the song changes on the same queue item", async () => {
+    await seedPlayingQueue();
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    const api = (await import("@/plugins/api")).default;
+    const firstLyrics = Promise.withResolvers<[string | null, string | null]>();
+    vi.mocked(api.getLyricsByName)
+      .mockReturnValueOnce(firstLyrics.promise)
+      .mockResolvedValueOnce([null, "[00:01.00]Second lyric"]);
+    testStore.curQueueItem = {
+      queue_item_id: "station-1",
+      streamdetails: streamDetails({
+        media_type: MediaType.RADIO,
+        stream_metadata: {
+          title: "First song",
+          artist: "Radio artist",
+          album: "Station label",
+          duration: 200,
+          description: null,
+          image_url: null,
+          uri: null,
+          elapsed_time: null,
+          elapsed_time_last_updated: null,
+        },
+      }),
+    };
+    testStore.showFullscreenPlayer = true;
+
+    wrapper = shallowMount(PlayerFullscreen, {
+      props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        stubs: {
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
+        },
+      },
+    });
+    const vm = wrapper.vm as unknown as { showLyrics: boolean };
+    vm.showLyrics = true;
+    expect(api.getLyricsByName).toHaveBeenCalledWith(
+      "First song",
+      "Radio artist",
+      undefined,
+      200,
+    );
+
+    testStore.curQueueItem.streamdetails!.stream_metadata!.title =
+      "Second song";
+    await flushPromises();
+    firstLyrics.resolve(["First lyric", null]);
+    await flushPromises();
+
+    const viewer = wrapper.getComponent(LyricsViewer);
+    expect(viewer.props("lyrics")).toBe("Second lyric");
+    expect(viewer.props("lrcLyrics")).toBeNull();
+    expect(viewer.props("wordLyrics")).toBeNull();
+  });
+
+  it("shows the line lyrics and the word lyrics the server finds", async () => {
+    await seedPlayingQueue();
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    const api = (await import("@/plugins/api")).default;
+    const wordLyrics: MediaItemLyrics[] = [
+      { lines: [{ text: "hello", start: 1 }] },
+    ];
+    vi.mocked(api.getTrackLyrics).mockResolvedValueOnce([
+      "hello",
+      "[00:01.00]hello",
+    ]);
+    vi.mocked(api.getTrackWordLyrics).mockResolvedValueOnce(wordLyrics);
+    testStore.curQueueItem = {
+      queue_item_id: "item-1",
+      media_item: {
+        item_id: "track-1",
+        media_type: MediaType.TRACK,
+        metadata: {},
+      },
+    };
+    testStore.showFullscreenPlayer = true;
+
+    wrapper = shallowMount(PlayerFullscreen, {
+      props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        stubs: {
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
+        },
+      },
+    });
+    const vm = wrapper.vm as unknown as { showLyrics: boolean };
+    vm.showLyrics = true;
+    await flushPromises();
+
+    const viewer = wrapper.findComponent(LyricsViewer);
+    expect(viewer.props("lyrics")).toBe("hello");
+    expect(viewer.props("lrcLyrics")).toBe("[00:01.00]hello");
+    expect(viewer.props("wordLyrics")).toEqual(wordLyrics);
+  });
+
+  it("keeps line lyrics when the word lyrics request fails", async () => {
+    await seedPlayingQueue();
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getTrackLyrics).mockResolvedValueOnce([
+      "hello",
+      "[00:01.00]hello",
+    ]);
+    vi.mocked(api.getTrackWordLyrics).mockRejectedValueOnce(
+      new Error("word lookup failed"),
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      testStore.curQueueItem = {
+        queue_item_id: "item-1",
+        media_item: {
+          item_id: "track-1",
+          media_type: MediaType.TRACK,
+          metadata: {},
+        },
+      };
+      testStore.showFullscreenPlayer = true;
+
+      wrapper = shallowMount(PlayerFullscreen, {
+        props: { colorPalette: EMPTY_COLOR_PALETTE },
+        global: {
+          stubs: {
+            PlayerFullscreenPanel: { template: "<div><slot /></div>" },
+          },
+        },
+      });
+      const vm = wrapper.vm as unknown as { showLyrics: boolean };
+      vm.showLyrics = true;
+      await flushPromises();
+
+      const viewer = wrapper.findComponent(LyricsViewer);
+      expect(viewer.props("lyrics")).toBe("hello");
+      expect(viewer.props("lrcLyrics")).toBe("[00:01.00]hello");
+      expect(viewer.props("wordLyrics")).toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("requests missing word lyrics when the track already has line lyrics", async () => {
+    await seedPlayingQueue();
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    const api = (await import("@/plugins/api")).default;
+    vi.mocked(api.getTrackLyrics).mockClear();
+    vi.mocked(api.getTrackWordLyrics).mockClear();
+    let resolveWords!: (value: MediaItemLyrics[] | null) => void;
+    vi.mocked(api.getTrackWordLyrics).mockImplementationOnce(
+      () =>
+        new Promise<MediaItemLyrics[] | null>((resolve) => {
+          resolveWords = resolve;
+        }),
+    );
+    const wordLyrics: MediaItemLyrics[] = [
+      { lines: [{ text: "hello", start: 1 }] },
+    ];
+    testStore.curQueueItem = {
+      queue_item_id: "item-1",
+      media_item: {
+        item_id: "track-1",
+        media_type: MediaType.TRACK,
+        metadata: { lyrics: "hello", lrc_lyrics: "[00:01.00]hello" },
+      },
+    };
+    testStore.showFullscreenPlayer = true;
+
+    wrapper = shallowMount(PlayerFullscreen, {
+      props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        stubs: {
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
+        },
+      },
+    });
+    const vm = wrapper.vm as unknown as { showLyrics: boolean };
+    vm.showLyrics = true;
+    await flushPromises();
+
+    const viewer = wrapper.findComponent(LyricsViewer);
+    expect(viewer.props("lyrics")).toBe("hello");
+    expect(viewer.props("lrcLyrics")).toBe("[00:01.00]hello");
+    expect(viewer.props("wordLyrics")).toBeNull();
+    expect(api.getTrackLyrics).not.toHaveBeenCalled();
+    expect(api.getTrackWordLyrics).toHaveBeenCalledTimes(1);
+
+    resolveWords(wordLyrics);
+    await flushPromises();
+    expect(viewer.props("wordLyrics")).toEqual(wordLyrics);
+  });
+});
+
+describe("PlayerFullscreen word clock", () => {
+  it("marks word lyrics accurate only while this client has a registered clock", async () => {
+    await seedPlayingQueue();
+    const { store } = await import("@/plugins/store");
+    const testStore = store as unknown as TestStore;
+    testStore.activePlayer = {
+      ...testStore.activePlayer!,
+      supported_features: [PlayerFeature.ACCURATE_TIME],
+    };
+    testStore.curQueueItem = {
+      queue_item_id: "item-1",
+      media_item: {
+        item_id: "track-1",
+        media_type: MediaType.TRACK,
+        metadata: {
+          lyrics: null,
+          lrc_lyrics: "[00:01.00]hello",
+          word_lyrics: [
+            {
+              lines: [
+                {
+                  text: "hello",
+                  start: 1,
+                  words: [{ text: "hello", start: 1, end: 2 }],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    testStore.showFullscreenPlayer = true;
+
+    wrapper = shallowMount(PlayerFullscreen, {
+      props: { colorPalette: EMPTY_COLOR_PALETTE },
+      global: {
+        stubs: {
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
+        },
+      },
+    });
+    await nextTick();
+    const vm = wrapper.vm as unknown as { showLyrics: boolean };
+    vm.showLyrics = true;
+    await nextTick();
+    const viewer = () => wrapper!.findComponent(LyricsViewer);
+
+    expect(viewer().props("accurateTime")).toBe(false);
+
+    const unregister = registerPlayerClock("p1", () => 12);
+    await nextTick();
+    expect(viewer().props("accurateTime")).toBe(true);
+
+    unregister();
+    await nextTick();
+    expect(viewer().props("accurateTime")).toBe(false);
   });
 });
 
@@ -690,8 +953,7 @@ describe("PlayerFullscreen transcript", () => {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
       global: {
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
         },
       },
     });
@@ -826,8 +1088,7 @@ describe("PlayerFullscreen player select button", () => {
       global: {
         // the button lives inside the dialog, which a shallow mount leaves empty
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
           ...extraStubs,
         },
       },
@@ -940,8 +1201,7 @@ describe("PlayerFullscreen overlay buttons", () => {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
       global: {
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
         },
       },
     });
@@ -985,10 +1245,7 @@ describe("PlayerFullscreen overflow menu", () => {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
       global: {
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
-          // the overflow button rides in the toolbar's append slot
-          "v-toolbar": { template: "<div><slot name='append' /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
         },
       },
     });
@@ -1052,7 +1309,7 @@ describe("PlayerFullscreen overflow menu", () => {
     expect(api.sendCommand).not.toHaveBeenCalled();
   });
 
-  it("renders the overflow action icons without Vuetify", async () => {
+  it("renders the overflow action icons without the icon font", async () => {
     const items = await openOverflowMenu(MediaType.AUDIOBOOK);
     const icons = items.filter((item) => item.icon);
     const rendered = mount({
@@ -1093,8 +1350,7 @@ describe("PlayerFullscreen controls row", () => {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
       global: {
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
         },
       },
     });
@@ -1162,12 +1418,9 @@ describe("PlayerFullscreen source badge", () => {
       props: { colorPalette: EMPTY_COLOR_PALETTE },
       global: {
         stubs: {
-          "v-dialog": { template: "<div><slot /></div>" },
-          "v-card": { template: "<div><slot /></div>" },
+          PlayerFullscreenPanel: { template: "<div><slot /></div>" },
           // the title and album lines are the assertion targets, and a
           // default stub renders no slot content
-          "v-card-title": { template: "<div class='title'><slot /></div>" },
-          "v-card-subtitle": { template: "<div class='sub'><slot /></div>" },
           MarqueeText: { template: "<span><slot /></span>" },
         },
       },
@@ -1177,7 +1430,7 @@ describe("PlayerFullscreen source badge", () => {
   }
 
   function albumLine(fullscreen: VueWrapper) {
-    return fullscreen.findAll(".sub")[0];
+    return fullscreen.findAll(SUBTITLE)[0];
   }
 
   it("keeps the radio station name in the album line", async () => {
@@ -1232,7 +1485,7 @@ describe("PlayerFullscreen source badge", () => {
 
     const fullscreen = await mountDetails();
 
-    expect(fullscreen.get(".title").text()).toBe("Kitchen");
+    expect(fullscreen.get(TITLE).text()).toBe("Kitchen");
   });
 });
 

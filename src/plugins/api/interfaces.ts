@@ -545,6 +545,7 @@ export enum PlayerFeature {
   SET_MEMBERS = "set_members",
   MULTI_DEVICE_DSP = "multi_device_dsp",
   SEEK = "seek",
+  ACCURATE_TIME = "accurate_time",
   NEXT_PREVIOUS = "next_previous",
   PLAY_ANNOUNCEMENT = "play_announcement",
   ENQUEUE = "enqueue",
@@ -743,6 +744,11 @@ export enum CrossfadeMode {
   DISABLED = "disabled",
   // the source crossfades its own playback, so the server does not
   SOURCE = "source",
+  UNKNOWN = "unknown",
+}
+
+export enum SpatialFormat {
+  DOLBY_ATMOS = "dolby_atmos",
   UNKNOWN = "unknown",
 }
 
@@ -1239,6 +1245,37 @@ export interface TranscriptCue {
   speaker?: string | null;
 }
 
+export interface MediaItemLyricsWord {
+  text: string;
+  // start position in seconds
+  start?: number | null;
+  // end position in seconds if known
+  end?: number | null;
+}
+
+export interface MediaItemLyricsLine {
+  text: string;
+  start?: number | null;
+  end?: number | null;
+  words?: MediaItemLyricsWord[] | null;
+  agent_id?: string | null;
+}
+
+export interface MediaItemLyricsAgent {
+  id: string;
+  role: string;
+  name?: string | null;
+}
+
+export type LyricsKind = "main" | "translation" | "pronunciation" | "unknown";
+
+export interface MediaItemLyrics {
+  lines: MediaItemLyricsLine[];
+  kind?: LyricsKind;
+  language?: string | null;
+  agents?: MediaItemLyricsAgent[] | null;
+}
+
 export interface MediaItemMetadata {
   description?: string | null;
   // ISO 639-1 language code of `description`
@@ -1252,6 +1289,7 @@ export interface MediaItemMetadata {
   copyright?: string | null;
   lyrics?: string | null;
   lrc_lyrics?: string | null;
+  word_lyrics?: MediaItemLyrics[] | null;
   transcript?: string | null;
   transcript_cues?: TranscriptCue[] | null;
   // whether a transcript can be fetched, null when the provider cannot tell
@@ -1305,11 +1343,18 @@ export interface ItemMapping extends _MediaItemBase {
 /** The time window a statistics command covers. */
 export type StatisticsPeriod = "today" | "week" | "month" | "year" | "all_time";
 
-/** The bucket size of `statistics/plays_over_time`. */
+/** The bucket size of the statistics time series. */
 export type StatisticsGranularity = "hour" | "day" | "week" | "month";
 
 /** How `statistics/listening_time` groups its minutes. */
-export type StatisticsGroupBy = "artist" | "genre";
+export type StatisticsGroupBy =
+  | "artist"
+  | "genre"
+  | "audiobook"
+  | "podcast"
+  | "radio"
+  | "author"
+  | "narrator";
 
 /** Whose plays the statistics commands combine; empty is the current user. */
 export interface StatisticsUsers {
@@ -1326,6 +1371,12 @@ export interface StatisticsTopItemResult {
   listening_seconds?: number | null;
   // a track's artists, set by the commands that include them
   artists?: ItemMapping[] | null;
+}
+
+export interface HiddenTrack {
+  item: ItemMapping;
+  // UTC epoch seconds when the track was hidden
+  hidden_at: number;
 }
 
 /** Completed track plays, listening time and unique counts of a period. */
@@ -1372,18 +1423,18 @@ export interface StatisticsTimeSeriesPoint {
   value: number;
 }
 
-/** Plays in one weekday (0 is Monday) and local hour (0-23) cell. */
+/** Plays or seconds of listening in one weekday (0 is Monday) and local hour (0-23) cell. */
 export interface StatisticsHeatmapPoint {
   hour: number;
   weekday: number;
   value: number;
 }
 
-/** Minutes of completed plays for one artist or genre. */
+/** Minutes of listening for one artist, genre, audiobook, podcast or person. */
 export interface StatisticsListeningTimeItem {
   name: string;
   minutes: number;
-  // the artist when grouped by artist, null for a genre
+  // the grouped item, null for a genre
   item?: ItemMapping | null;
 }
 
@@ -1622,6 +1673,8 @@ export interface AudioFormat {
   channels: number;
   output_format_str: string;
   bit_rate: number;
+  // the spatial audio carried on top of the channels, null for plain channels
+  spatial_format?: SpatialFormat | null;
 }
 
 export interface AudioFidelity {
@@ -1980,6 +2033,9 @@ export interface Player {
   device_info: DeviceInfo;
   supported_features: PlayerFeature[];
   can_group_with: string[];
+  // grouping_locked: the grouping of this player is read-only, so it can not be added
+  // to a group either; missing when the server is older than this field
+  grouping_locked?: boolean;
   enabled: boolean;
 
   elapsed_time: number | null;
@@ -2215,9 +2271,18 @@ export interface CommunityProvider {
   manifest: ProviderManifest;
   state: CommunityProviderState;
   installed_version: string | null;
+  // whether that is a pre-release
+  installed_prerelease?: boolean;
+  // the version an update installs, else the newest one this server gets: a
+  // pre-release only while pre-releases are switched on
   latest_version: string | null;
-  // the version an update installs, whatever the state
+  // the version an update installs, whatever the state; lower than the installed
+  // one when that is a pre-release and pre-releases are switched off
   update_version: string | null;
+  // whether pre-releases are offered to this server as well, and the one the
+  // catalog has, also while they are not
+  prereleases?: boolean;
+  prerelease_version?: string | null;
   // the version that becomes active at the next start of the server
   pending_version: string | null;
   // a version that failed to load here; installed again only when asked for by domain
@@ -2264,6 +2329,8 @@ export interface ProviderInstance {
   available: boolean;
   is_streaming_provider: boolean | null;
   supported_artist_types: ArtistType[];
+  // user id of the owner of a music source, null without one and for anything else
+  owner: string | null;
 }
 
 export interface DashboardDevice {
@@ -2350,24 +2417,6 @@ export enum MobileDeviceType {
   ALL,
   TABLET,
   PHONE,
-}
-
-export interface IconProps {
-  height?: string;
-  width?: string;
-  size?: number;
-  icon?: string;
-  color?: string;
-}
-
-export interface ButtonProps {
-  height?: string;
-  width?: string;
-  ripple?: boolean;
-  class?: string;
-  size?: number;
-  icon?: string;
-  iconOptions?: IconProps; //Experimental
 }
 
 // Authentication interfaces
@@ -2546,6 +2595,15 @@ export interface PasskeySignInResult {
   access_token?: string;
   error?: string;
   translation_key?: string;
+}
+
+/** The sign-in of a device, such as a TV, that a user is asked to approve. */
+export interface DeviceSignInRequest {
+  user_code: string;
+  // the name the device gave itself
+  device_name: string;
+  // seconds
+  expires_in: number;
 }
 
 export interface AuthProvider {
@@ -2975,6 +3033,8 @@ export interface AIRadioStation {
   max_duration_minutes?: number;
   shuffle_source_tracks?: boolean;
   host_id: string;
+  // the user-uploaded picture; set and removed only through its own commands
+  image?: MediaItemImage;
 }
 
 /**
